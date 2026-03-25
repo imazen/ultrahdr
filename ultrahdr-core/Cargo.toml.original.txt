@@ -1,0 +1,62 @@
+[package]
+name = "ultrahdr-core"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.92"
+license = "Apache-2.0"
+description = "Core gain map math and metadata for Ultra HDR - no codec dependencies"
+repository = "https://github.com/imazen/ultrahdr"
+keywords = ["hdr", "gainmap", "ultrahdr", "image", "no_std"]
+categories = ["multimedia::images", "encoding", "no-std"]
+readme = "../README.md"
+
+[dependencies]
+# Cooperative cancellation
+enough = "0.4"
+
+# Math
+wide = "1.1"
+half = "2.7"
+
+# SIMD (optional - for explicit SIMD optimizations)
+archmage = { version = "0.9.4", default-features = false, features = ["macros"], optional = true }
+magetypes = { version = "0.9.4", default-features = false, optional = true }
+
+# Types
+bytemuck = { version = "1.14", features = ["derive"] }
+
+# Error handling - std only for now
+thiserror = "2.0"
+
+# Transfer functions (optional)
+linear-srgb = { workspace = true, optional = true }
+
+# Zen ecosystem interop (optional)
+zenpixels = { workspace = true, optional = true }
+zencodec = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Property testing
+proptest = "1.10"
+
+# Native-only benchmarking
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+criterion = "0.8"
+
+[[bench]]
+name = "gainmap"
+harness = false
+
+[[bench]]
+name = "simd_xplat"
+harness = false
+required-features = ["simd"]
+
+[features]
+default = ["std", "transfer"]
+std = ["enough/std", "archmage?/std", "magetypes?/std", "linear-srgb?/std"]
+simd = ["archmage", "magetypes"]  # Enable explicit SIMD optimizations
+transfer = ["dep:linear-srgb"]  # Transfer functions (sRGB, PQ, HLG) via linear-srgb.
+zencodec = ["dep:zenpixels", "dep:zencodec"]  # From conversions for zen* ecosystem types.
+# Future: alloc-only support
+# alloc = ["enough/alloc"]
