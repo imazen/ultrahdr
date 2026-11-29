@@ -32,13 +32,13 @@ members = ["."]
 
 # Standalone workspace: keep the integration pins in sync with the root.
 [patch.crates-io]
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "7fa068834f8074c2630a352b25f355f7c90751f8" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "7fa068834f8074c2630a352b25f355f7c90751f8" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "07a9efb91a3e2d1a693db1b0d057377efcd35966" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "07a9efb91a3e2d1a693db1b0d057377efcd35966" }
 garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
 linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "ae83f19426737635fee3dd16f228681019f52585" }
 ultrahdr-core = { path = "../ultrahdr-core" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "5d4f6c473404c09c95f404543f8a16a1e3cb8477" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "5d4f6c473404c09c95f404543f8a16a1e3cb8477" }
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "c52b17d196474bdb44821079d0487468e8b5979b" }
+zenmeta = { git = "https://github.com/imazen/zencodec", rev = "c52b17d196474bdb44821079d0487468e8b5979b" }
 
 [profile.release]
 debug = true

@@ -130,9 +130,12 @@ fn zero_weight_bypasses_offsets_and_preserves_straight_alpha() {
         let expected = base
             .as_flattened()
             .iter()
-            .map(|&v| half::f16::from_f32(v).to_bits())
+            .map(|&v| zenpixels::F16Sample::from_bits(half::f16::from_f32(v).to_bits()))
             .collect::<Vec<_>>();
-        assert_eq!(output.as_view().row_as::<u16>(0).unwrap(), expected);
+        assert_eq!(
+            output.as_view().row_as::<zenpixels::F16Sample>(0).unwrap(),
+            expected
+        );
     }
 }
 
