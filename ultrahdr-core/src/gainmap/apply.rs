@@ -421,8 +421,8 @@ pub fn calculate_weight(display_boost: f32, metadata: &GainMapMetadata) -> f32 {
     if metadata.iso_channel_count().is_some()
         && let Ok(exact) = metadata.exact_metadata()
     {
-        let base = exact.base_hdr_headroom;
-        let alt = exact.alternate_hdr_headroom;
+        let base = exact.base_hdr_headroom();
+        let alt = exact.alternate_hdr_headroom();
         let span = i128::from(alt.numerator) * i128::from(base.denominator.get())
             - i128::from(base.numerator) * i128::from(alt.denominator.get());
         // One rounding keeps the sub-integer distance when display * denominator
