@@ -187,7 +187,7 @@ pub fn apply_gainmap_slice(
     crate::types::validate_ultrahdr_slice(&sdr)?;
     gainmap.validate()?;
     validate_gainmap_magnitude(metadata)?;
-    if sdr.format().color.alpha() == zenpixels::AlphaMode::Premultiplied {
+    if sdr.format().color().alpha() == zenpixels::AlphaMode::Premultiplied {
         return Err(at!(Error::InvalidPixelData(
             "gain-map reconstruction requires straight or opaque alpha".into()
         )));
@@ -369,10 +369,10 @@ fn write_hdr_row(
     format: HdrOutputFormat,
 ) {
     let src = base.row(y);
-    let copy_alpha = base.format().color.alpha() == zenpixels::AlphaMode::Straight;
+    let copy_alpha = base.format().color().alpha() == zenpixels::AlphaMode::Straight;
     for (x, &rgb) in hdr_row.iter().enumerate() {
         let alpha = if copy_alpha {
-            match base.format().layout {
+            match base.format().layout() {
                 PixelFormat::RGBA8 => f32::from(src[x * 4 + 3]) / 255.0,
                 PixelFormat::RGBAF32 => {
                     let start = x * 16 + 12;
@@ -451,7 +451,7 @@ fn signed_weight(distance: f64, span: f64) -> f32 {
 
 /// Get linear RGB from SDR image.
 fn get_sdr_linear(sdr: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
-    let format = sdr.format().layout;
+    let format = sdr.format().layout();
     let stride = sdr.stride_bytes();
     let data = sdr.as_strided_bytes();
     match format {
@@ -933,7 +933,7 @@ mod tests {
 
         assert_eq!(result.width(), 4);
         assert_eq!(result.height(), 4);
-        assert_eq!(result.format().layout, PixelFormat::RGBA8);
+        assert_eq!(result.format().layout(), PixelFormat::RGBA8);
     }
 
     /// Linear (HDR) reconstruction carries the SDR diffuse-white anchor
@@ -972,7 +972,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            linear.format().color.white(),
+            linear.format().color().white(),
             Some(zenpixels::hdr::DiffuseWhite::BT2408),
             "linear reconstruction must carry the 203-nit anchor"
         );
@@ -987,7 +987,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            srgb.format().color.white(),
+            srgb.format().color().white(),
             None,
             "the gamma-encoded SDR path is not relative-linear; no anchor"
         );
@@ -1224,7 +1224,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(result.format().layout, PixelFormat::RGBAF32);
+        assert_eq!(result.format().layout(), PixelFormat::RGBAF32);
         assert_eq!(result.width(), 4);
         assert_eq!(result.height(), 4);
         // RgbaF32: 16 bytes per pixel (4 f32 channels)
@@ -1257,7 +1257,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(f16_out.format().layout, PixelFormat::RGBAF16);
+        assert_eq!(f16_out.format().layout(), PixelFormat::RGBAF16);
         assert_eq!(f16_out.width(), 4);
         assert_eq!(f16_out.height(), 4);
         // RgbaF16: 8 bytes per pixel (4 f16 channels).
@@ -1311,7 +1311,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(result.format().layout, PixelFormat::RGBA8);
+        assert_eq!(result.format().layout(), PixelFormat::RGBA8);
         assert_eq!(result.width(), 4);
         assert_eq!(result.height(), 4);
     }
@@ -1479,7 +1479,7 @@ mod tests {
 
         assert_eq!(result.width(), 4);
         assert_eq!(result.height(), 4);
-        assert_eq!(result.format().layout, PixelFormat::RGBAF32);
+        assert_eq!(result.format().layout(), PixelFormat::RGBAF32);
         assert_eq!(result.as_view().as_strided_bytes().len(), 4 * 4 * 16);
     }
 

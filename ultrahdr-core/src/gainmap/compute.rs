@@ -539,7 +539,7 @@ fn apply_transfer_to_linear(rgb: [f32; 3], transfer: TransferFunction) -> [f32; 
 /// image's declared transfer function.
 fn get_linear_rgb(img: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
     let spec = img.format();
-    let format = spec.layout;
+    let format = spec.layout();
     let transfer = crate::types::pixel_transfer(spec);
     let stride = img.stride_bytes();
     let data = img.as_strided_bytes();

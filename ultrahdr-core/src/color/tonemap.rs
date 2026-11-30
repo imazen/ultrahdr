@@ -1168,7 +1168,7 @@ fn get_linear_rgb(img: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
     use crate::PixelFormat;
 
     let spec = img.format();
-    let format = spec.layout;
+    let format = spec.layout();
     let transfer = crate::types::pixel_transfer(spec);
     let stride = img.stride_bytes();
     let data = img.as_strided_bytes();
@@ -1202,7 +1202,7 @@ fn get_linear_rgb(img: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
 fn get_sdr_linear(sdr: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
     use crate::PixelFormat;
 
-    let format = sdr.format().layout;
+    let format = sdr.format().layout();
     let stride = sdr.stride_bytes();
     let data = sdr.as_strided_bytes();
     match format {

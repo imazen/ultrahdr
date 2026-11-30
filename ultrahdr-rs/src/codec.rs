@@ -225,7 +225,9 @@ impl<'a> DecodeJob<'a> for UltraHdrDecodeJob {
         // Check input size before proceeding
         limits.check_input_size(data.len() as u64)?;
 
-        let want_rgba = preferred.iter().any(|d| d.layout.order.has_alpha_slot());
+        let want_rgba = preferred
+            .iter()
+            .any(|d| d.layout().order().has_alpha_slot());
 
         Ok(UltraHdrDecoder {
             data,

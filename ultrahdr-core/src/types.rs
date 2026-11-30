@@ -142,12 +142,12 @@ pub fn descriptor_for(
     primaries: ColorPrimaries,
     transfer: TransferFunction,
 ) -> zenpixels::PixelFormat {
-    let alpha = if format.order.has_alpha_slot() {
+    let alpha = if format.order().has_alpha_slot() {
         AlphaMode::Straight
     } else {
         AlphaMode::None
     };
-    let color = if format.order == ChannelOrder::Gray {
+    let color = if format.order() == ChannelOrder::Gray {
         ColorSpace::Gray {
             transfer,
             range: SignalRange::Full,
@@ -163,18 +163,18 @@ pub fn descriptor_for(
             white: None,
         }
     };
-    zenpixels::PixelFormat::new(format, color)
+    zenpixels::PixelFormat::new_const(format, color)
 }
 
 pub(crate) fn pixel_primaries(spec: &zenpixels::PixelFormat) -> ColorPrimaries {
-    match spec.color {
+    match *spec.color() {
         ColorSpace::Rgb { primaries, .. } => primaries,
         _ => ColorPrimaries::Bt709,
     }
 }
 
 pub(crate) fn pixel_transfer(spec: &zenpixels::PixelFormat) -> TransferFunction {
-    match spec.color {
+    match *spec.color() {
         ColorSpace::Rgb { transfer, .. } | ColorSpace::Gray { transfer, .. } => transfer,
         _ => TransferFunction::Unknown,
     }
@@ -273,8 +273,8 @@ pub fn validate_ultrahdr_slice(slice: &PixelSlice<'_>) -> Result<()> {
 }
 
 fn require_supported_spec(spec: &zenpixels::PixelFormat) -> Result<()> {
-    require_supported_format(spec.layout)?;
-    match spec.color {
+    require_supported_format(spec.layout())?;
+    match *spec.color() {
         ColorSpace::Rgb {
             range: SignalRange::Full,
             ..
@@ -283,7 +283,7 @@ fn require_supported_spec(spec: &zenpixels::PixelFormat) -> Result<()> {
             range: SignalRange::Full,
             ..
         } => Ok(()),
-        _ => Err(at!(Error::UnsupportedFormat(spec.layout))),
+        _ => Err(at!(Error::UnsupportedFormat(spec.layout()))),
     }
 }
 
@@ -711,7 +711,7 @@ mod tests {
         .unwrap();
         assert_eq!(buf.width(), 16);
         assert_eq!(buf.height(), 16);
-        assert_eq!(buf.format().layout, PixelFormat::RGBA8);
+        assert_eq!(buf.format().layout(), PixelFormat::RGBA8);
         assert_eq!(pixel_primaries(buf.format()), ColorPrimaries::Bt709);
 
         // Reject zero dimensions.
