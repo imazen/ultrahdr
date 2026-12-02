@@ -20,7 +20,7 @@ None.
 
 - Converge root/fuzz zencodec and pixel types; retain an owned Pulse at existing cancellation checkpoints without adding progress reporting. Preserve all existing assertions and external-oracle selection.
 
-- Admit archmage/magetypes 0.9.31-beta.1 alongside compatible stable versions; use explicit-token aliases where needed. Formatting, strict library lint and library tests pass (`bdf7eea1`).
+- Admit archmage/magetypes 0.9.31-beta.1 alongside compatible stable versions; use explicit-token aliases where needed. Formatting, strict library lint and library tests pass (`d77c2d03`).
 
 All notable changes to this repository are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/); crates follow [Semantic
@@ -108,19 +108,19 @@ through this section ships together now, including the f16-gating and
 ### [0.6.0-draft] - 2026-06-23 (folded into 0.6.0 above)
 
 #### Breaking changes
-- `Result<T>` now carries a source location: `Result<T, whereat::At<Error>>` (was `Result<T, Error>`), for server-side error stack traces. Match the inner error with `e.error()` (borrow) or `e.decompose().0` (owned); read the capture site with `e.location()`. The bare `Error` type is unchanged, so `#[from] ultrahdr_core::Error` keeps working. `ultrahdr-rs` is instrumented in lockstep. (commit 60b642f)
+- `Result<T>` now carries a source location: `Result<T, whereat::At<Error>>` (was `Result<T, Error>`), for server-side error stack traces. Match the inner error with `e.error()` (borrow) or `e.decompose().0` (owned); read the capture site with `e.location()`. The bare `Error` type is unchanged, so `#[from] ultrahdr_core::Error` keeps working. `ultrahdr-rs` is instrumented in lockstep. (commit 813ec59)
 
 #### Added
-- `color::audited` — production-recommended HDR→SDR primitives behind the new `tonemap-bt2446a` Cargo feature (default-off). Re-exports `Bt2446A` (ITU-R BT.2446 Method A tone curve), `CllMeasure` + `LightLevelMethod` (`measure_max` peak measurement), `ContentLightLevel`, and `DiffuseWhite` from `zenpixels-convert::hdr`. Empirical basis: the 2026-06-22 audited HDR→SDR shootout (76 imazen-26 samples × 20 curves × 4 peak methods) — `Bt2446A` wins mean ΔE2000 by 2-5× over every channel-independent curve tested; `measure_max` wins 3 of 6 ranking criteria including `pct_above_de5` by 11 % over the closest alternative. See `zen/zentone/benchmarks/shootout_2026-06-22_findings_v2.md`. Default-off because `zenpixels-convert` brings `archmage` / `magetypes` / `garb` / `libm` beyond the crate's minimal-deps mandate. (commit 602d2152)
-- Crate root re-exports for `Bt2446A`, `CllMeasure`, `LightLevelMethod`, `ContentLightLevel`, `DiffuseWhite` under the same feature gate, so consumers can `use ultrahdr_core::Bt2446A;` directly. (commit 602d2152)
-- `metadata::apple` — Apple iOS MakerNote HDR headroom parser. Extracts `0x21 HDRHeadroom`, `0x30 HDRGain`, `0x0a HDRImageType` (per exiftool `Apple.pm`) from EXIF TIFF bytes, computes HDR headroom via the Apple stops formula, and maps to `GainMapMetadata` (`from_apple_headroom`). Validated against 49 real iPhone 8/13/16/17 HEIC captures (parsed values match exiftool, tol 1e-3). `no_std` + `alloc`, zero new deps. Public API: `parse_exif_for_apple_hdr`, `parse_apple_makernote`, `from_apple_headroom`, `AppleHdrInfo`. (commit 4ab18d5)
-- `metadata::bplist` — minimal `bplist00` (Apple binary property list) reader for bplist-encoded MakerNote values (`RunTime`, AE state, …). Depth-bounded against cyclic refs. Public API: `parse_bplist`, `PlistValue`. (commit 4ab18d5)
-- `full_reconstruction_boost(&GainMapMetadata) -> f32` — canonical f32 boost route for the `GainMapRender::ReconstructHdr { target_headroom: None }` semantics. Adapters must use this (not `2f32.powf(stops as f32)`) so reconstructions of the same parameters are bit-identical across codecs (heic#20). (commit 3ac20f9)
+- `color::audited` — production-recommended HDR→SDR primitives behind the new `tonemap-bt2446a` Cargo feature (default-off). Re-exports `Bt2446A` (ITU-R BT.2446 Method A tone curve), `CllMeasure` + `LightLevelMethod` (`measure_max` peak measurement), `ContentLightLevel`, and `DiffuseWhite` from `zenpixels-convert::hdr`. Empirical basis: the 2026-06-22 audited HDR→SDR shootout (76 imazen-26 samples × 20 curves × 4 peak methods) — `Bt2446A` wins mean ΔE2000 by 2-5× over every channel-independent curve tested; `measure_max` wins 3 of 6 ranking criteria including `pct_above_de5` by 11 % over the closest alternative. See `zen/zentone/benchmarks/shootout_2026-06-22_findings_v2.md`. Default-off because `zenpixels-convert` brings `archmage` / `magetypes` / `garb` / `libm` beyond the crate's minimal-deps mandate. (commit 2449aeda)
+- Crate root re-exports for `Bt2446A`, `CllMeasure`, `LightLevelMethod`, `ContentLightLevel`, `DiffuseWhite` under the same feature gate, so consumers can `use ultrahdr_core::Bt2446A;` directly. (commit 2449aeda)
+- `metadata::apple` — Apple iOS MakerNote HDR headroom parser. Extracts `0x21 HDRHeadroom`, `0x30 HDRGain`, `0x0a HDRImageType` (per exiftool `Apple.pm`) from EXIF TIFF bytes, computes HDR headroom via the Apple stops formula, and maps to `GainMapMetadata` (`from_apple_headroom`). Validated against 49 real iPhone 8/13/16/17 HEIC captures (parsed values match exiftool, tol 1e-3). `no_std` + `alloc`, zero new deps. Public API: `parse_exif_for_apple_hdr`, `parse_apple_makernote`, `from_apple_headroom`, `AppleHdrInfo`. (commit f346b6d)
+- `metadata::bplist` — minimal `bplist00` (Apple binary property list) reader for bplist-encoded MakerNote values (`RunTime`, AE state, …). Depth-bounded against cyclic refs. Public API: `parse_bplist`, `PlistValue`. (commit f346b6d)
+- `full_reconstruction_boost(&GainMapMetadata) -> f32` — canonical f32 boost route for the `GainMapRender::ReconstructHdr { target_headroom: None }` semantics. Adapters must use this (not `2f32.powf(stops as f32)`) so reconstructions of the same parameters are bit-identical across codecs (heic#20). (commit d538e40)
 
 #### Fixed
-- **bplist parser: bound attacker-controlled allocations.** The Apple binary plist reader (`metadata/bplist.rs`) called `Vec::with_capacity(count)` with an untrusted `count` for arrays/sets/dicts (no preceding length bound) and could overflow `count * 2` / `count * ref_size`, defeating the slice bound. Reservations are now capped by the input length and the multiplies are `checked_*`; the element loops already fail fast on the first out-of-range reference. No behavior change on well-formed input. (commit 2eb5329)
-- Bound gain-map metadata magnitudes via `validate_gainmap_magnitude` and `validate_gainmap_metadata`; the gain-map LUT and decode pipeline now reject non-spec-compliant metadata whose `f64` values would cast to `f32` `±inf` / `NaN` and silently poison the HDR output buffer (#21). (commit cd8b785)
-- Tag reconstruction output with the BT.2408 diffuse-white anchor so downstream tone-mapping math (e.g. `Bt2446A` + `measure_max` in `decode_full_sdr`) reads the canonical 203 cd/m² white point instead of guessing. (commit a5461cc)
+- **bplist parser: bound attacker-controlled allocations.** The Apple binary plist reader (`metadata/bplist.rs`) called `Vec::with_capacity(count)` with an untrusted `count` for arrays/sets/dicts (no preceding length bound) and could overflow `count * 2` / `count * ref_size`, defeating the slice bound. Reservations are now capped by the input length and the multiplies are `checked_*`; the element loops already fail fast on the first out-of-range reference. No behavior change on well-formed input. (commit 025f754)
+- Bound gain-map metadata magnitudes via `validate_gainmap_magnitude` and `validate_gainmap_metadata`; the gain-map LUT and decode pipeline now reject non-spec-compliant metadata whose `f64` values would cast to `f32` `±inf` / `NaN` and silently poison the HDR output buffer (#21). (commit e62d9a3)
+- Tag reconstruction output with the BT.2408 diffuse-white anchor so downstream tone-mapping math (e.g. `Bt2446A` + `measure_max` in `decode_full_sdr`) reads the canonical 203 cd/m² white point instead of guessing. (commit ea26361)
 - Fixed two broken intra-doc-links (`[color::audited]` in the crate root and `[0,1]` in `color::tonemap::decode_gain_value` — markdown intent, not a doc reference). (this prep)
 
 #### Changed
@@ -207,7 +207,7 @@ through this section ships together now, including the f16-gating and
 - Shepard's Inverse Distance Weighting upsample for gain map apply
   with integer-scale precomputed weight LUT, plus shared weights across
   channels and row-hoisted constants in the float fallback. Bit-exact
-  parity with libultrahdr's CPU `sampleMap` (see f425292).
+  parity with libultrahdr's CPU `sampleMap` (see ddc0d3d).
 - Re-export `PixelBuffer`, `PixelSlice`, `PixelSliceMut` at the crate root.
 - `new_pixel_buffer(w, h, fmt, primaries, transfer)` — allocate a
   zero-filled `PixelBuffer` with ultrahdr-core's stricter
@@ -267,57 +267,57 @@ through this section ships together now, including the f16-gating and
 ### [0.4.1] - 2026-04-10
 
 #### Added
-- ISO 21496-1 `common_denominator` parsing and `Iso21496Format` conversion helpers (2474e8e)
-- `backward_direction` field on `GainMapMetadata`, parsed from ISO 21496-1 flags (dab5e27)
-- Comprehensive ISO 21496-1 metadata format documentation (80f7970)
-- `create_jpeg_iso_markers` high-level API for emitting both APP2 markers in one call (5f36b0d)
-- SIMD tier consistency tests for gain map application (fc4f30e)
-- aarch64 NEON SIMD implementation for gain map application (e85f7ce)
-- Overflow guard on gain map math (269061c)
+- ISO 21496-1 `common_denominator` parsing and `Iso21496Format` conversion helpers (ed28ff0)
+- `backward_direction` field on `GainMapMetadata`, parsed from ISO 21496-1 flags (d43ee12)
+- Comprehensive ISO 21496-1 metadata format documentation (f57537a)
+- `create_jpeg_iso_markers` high-level API for emitting both APP2 markers in one call (be50b81)
+- SIMD tier consistency tests for gain map application (9a2331e)
+- aarch64 NEON SIMD implementation for gain map application (89cfb0e)
+- Overflow guard on gain map math (abf92b6)
 
 #### Changed
-- Replaced platform-specific SIMD with portable magetypes generics (264ffff)
-- Bumped `archmage` / `magetypes` 0.9.4 → 0.9.16 and `linear-srgb` 0.6.5 → 0.6.7 (e9c2931)
-- Gated `proptest` behind `cfg(not(wasm32))` so wasm tests build cleanly (ba9310f)
+- Replaced platform-specific SIMD with portable magetypes generics (38e426f)
+- Bumped `archmage` / `magetypes` 0.9.4 → 0.9.16 and `linear-srgb` 0.6.5 → 0.6.7 (e2fa22b)
+- Gated `proptest` behind `cfg(not(wasm32))` so wasm tests build cleanly (146a931)
 
 #### Fixed
-- Emit version-only ISO APP2 in the primary JPEG (4a14af1)
-- Strip version byte from ISO 21496-1 JPEG APP2 and default wire format to `Both` (626063c)
-- Use continued-fraction algorithm for ISO 21496-1 fraction encoding to match Chromium expectations (23f81c9)
-- Resolved broken doc links in `ultrahdr-core` (22d851a)
-- Collapsed nested `if let` in decoder XMP parsing to satisfy new clippy lints (e31032b)
-- Prevent slice panic in MPF parsing when segment length < 2 (14b9423)
-- Prevent panics from out-of-bounds JPEG segment offsets (aee9692)
+- Emit version-only ISO APP2 in the primary JPEG (93000ed)
+- Strip version byte from ISO 21496-1 JPEG APP2 and default wire format to `Both` (22d970e)
+- Use continued-fraction algorithm for ISO 21496-1 fraction encoding to match Chromium expectations (ef96aa2)
+- Resolved broken doc links in `ultrahdr-core` (691d683)
+- Collapsed nested `if let` in decoder XMP parsing to satisfy new clippy lints (bd4b672)
+- Prevent slice panic in MPF parsing when segment length < 2 (5526256)
+- Prevent panics from out-of-bounds JPEG segment offsets (aa0bfc2)
 
 ### [0.3.0] - 2026-03-29
 
 #### Changed
-- 8 breaking API changes flagged by `cargo semver-checks`; see commit for details (8c07820)
+- 8 breaking API changes flagged by `cargo semver-checks`; see commit for details (6d6db32)
 - Switched gain map metadata types to the canonical zencodec versions, deleting ~1700 lines of duplication (0524d44)
 - Introduced borrow-only `RawImageRef` / `RawImageRefMut` and made public enums `#[non_exhaustive]` (7acea4d)
 
 ### [0.2.0] - 2026-02-21
 
 #### Changed
-- Adapted to the new zenjpeg API, refreshed transitive deps (45e4e40)
-- MSRV bumped to 1.92 (b22fdde)
+- Adapted to the new zenjpeg API, refreshed transitive deps (2b9fcea)
+- MSRV bumped to 1.92 (77db842)
 
 ### [0.1.1] - 2026-01-23
 
 #### Added
-- `set_existing_gainmap_jpeg()` for raw JPEG passthrough on the gain map side (eca5894)
-- Dual streaming APIs for parallel decode/encode (13a609a)
-- Low-memory streaming APIs for gain map processing (c80dd91)
-- `AdaptiveTonemapper` for learned HDR-to-SDR curves (5e3eab8)
-- `enough::Stop` cooperative cancellation hooks (e0d20b7)
-- `GainMapLut` giving a 32-37% speedup on `apply_gainmap` (cf70399)
-- `no_std` support for `ultrahdr-core` (db8594a)
+- `set_existing_gainmap_jpeg()` for raw JPEG passthrough on the gain map side (ed324cd)
+- Dual streaming APIs for parallel decode/encode (fa088bf)
+- Low-memory streaming APIs for gain map processing (f9d2d92)
+- `AdaptiveTonemapper` for learned HDR-to-SDR curves (474ce6f)
+- `enough::Stop` cooperative cancellation hooks (747e14a)
+- `GainMapLut` giving a 32-37% speedup on `apply_gainmap` (6635181)
+- `no_std` support for `ultrahdr-core` (1b1e3f1)
 
 ### [0.1.0] - 2026-01-13
 
 #### Added
-- Initial pure-Rust Ultra HDR implementation (46ad2be).
-- Split into `ultrahdr-core` (math + metadata, no codec dep) and `ultrahdr` crates (9f76f93).
+- Initial pure-Rust Ultra HDR implementation (6256770).
+- Split into `ultrahdr-core` (math + metadata, no codec dep) and `ultrahdr` crates (74688c2).
 
 ## ultrahdr-rs
 
@@ -334,7 +334,7 @@ through this section ships together now, including the f16-gating and
 
 #### QUEUED BREAKING CHANGES
 - Relative to published 0.3.5, existing main removes container MPF types and
-  four helper functions (`2b7df54`), changes returns to `At<Error>` (`60b642f`),
+  four helper functions (`8fa5b7d`), changes returns to `At<Error>` (`813ec59`),
   and gates f16 output. The local 0.4.1 heading below is not a registry baseline.
   See [the API audit](docs/metadata-integration.md). The new policy function is
   additive and exposes no zenmeta types.
@@ -370,14 +370,14 @@ all of it ships together now.
 - f16 decode output requires the new default-off `f16` feature (forwards to `ultrahdr-core/f16`). In a default build, `decode_hdr_with_format(_, HdrOutputFormat::LinearF16)` and `RgbaF16`/`RgbF16` input are unavailable (the variant leaves the default `HdrOutputFormat` surface; f16 input is rejected with `Error::UnsupportedFormat`). Enable `features = ["f16"]` to restore.
 
 #### Added
-- `ResourceLimits` + `Decoder::new_with_limits` (#28): caller pixel/memory caps for untrusted-input decoding. All decode paths (base JPEG, gain-map JPEG, HDR output) validate JPEG header dimensions via `validate_ultrahdr_dimensions` + the caller caps *before* pixel allocation (header probe + zenjpeg `max_pixels`/`max_memory` + post-decode re-check); over-budget input returns a typed `Error::LimitExceeded`. `Decoder::new` behavior is unchanged (5d1122c).
-- Cooperative cancellation (#28): `Decoder::decode_sdr_with_stop` / `decode_gainmap_with_stop` / `decode_hdr_with_stop` / `decode_hdr_with_format_and_stop` and `Encoder::encode_with_stop`; a cancelled `Stop` token surfaces as a typed `Error::Stopped` from every path (306aa5d).
+- `ResourceLimits` + `Decoder::new_with_limits` (#28): caller pixel/memory caps for untrusted-input decoding. All decode paths (base JPEG, gain-map JPEG, HDR output) validate JPEG header dimensions via `validate_ultrahdr_dimensions` + the caller caps *before* pixel allocation (header probe + zenjpeg `max_pixels`/`max_memory` + post-decode re-check); over-budget input returns a typed `Error::LimitExceeded`. `Decoder::new` behavior is unchanged (92e1c80).
+- Cooperative cancellation (#28): `Decoder::decode_sdr_with_stop` / `decode_gainmap_with_stop` / `decode_hdr_with_stop` / `decode_hdr_with_format_and_stop` and `Encoder::encode_with_stop`; a cancelled `Stop` token surfaces as a typed `Error::Stopped` from every path (8e01b18).
 - `f16` Cargo feature (default-off) — forwards to `ultrahdr-core/f16`, enabling `RgbaF16`/`RgbF16` input and the `HdrOutputFormat::LinearF16` decode output.
 
 #### Fixed
-- Decode output size arithmetic is now overflow-checked (u64 multiply + `usize::try_from`) and the RGBA expansion allocates via `try_reserve_exact` — a clean `Error::AllocationFailed` instead of an abort on OOM; `chunks` → `chunks_exact` removes trailing-partial-chunk panics (#28, 5d1122c).
-- zenjpeg limit / cancellation / allocation errors keep their types (`LimitExceeded` / `Stopped` / `AllocationFailed`) instead of collapsing into `DecodeError`/`JpegEncode` strings (5d1122c, 306aa5d).
-- Index-guard hardening in `jpeg::icc::extract_icc_profile` and `jpeg::markers::parse_jpeg_segments`: `.get()`-guarded reads so truncated segments or lying length fields can never index past the input (#28, 16818da).
+- Decode output size arithmetic is now overflow-checked (u64 multiply + `usize::try_from`) and the RGBA expansion allocates via `try_reserve_exact` — a clean `Error::AllocationFailed` instead of an abort on OOM; `chunks` → `chunks_exact` removes trailing-partial-chunk panics (#28, 92e1c80).
+- zenjpeg limit / cancellation / allocation errors keep their types (`LimitExceeded` / `Stopped` / `AllocationFailed`) instead of collapsing into `DecodeError`/`JpegEncode` strings (92e1c80, 8e01b18).
+- Index-guard hardening in `jpeg::icc::extract_icc_profile` and `jpeg::markers::parse_jpeg_segments`: `.get()`-guarded reads so truncated segments or lying length fields can never index past the input (#28, 6d722d3).
 
 #### Removed
 - Dropped the unused `wide` dependency (it was declared but never referenced in source).
@@ -389,11 +389,11 @@ all of it ships together now.
 ### [0.4.0] - 2026-06-23 (drafted; never published, see 0.4.1 above)
 
 #### Breaking changes
-- `Result<T>` re-export now carries the `whereat::At<Error>` location annotation that `ultrahdr-core` adopted in lockstep. Match `e.error()` (borrow) or `e.into_inner()` (owned) on the returned error; bare `#[from] ultrahdr_rs::Error` still works for downstream error enums (the inner `Error` type is unchanged). (commit 60b642f)
-- Dropped the `libultrahdr_rs` FFI binding dep (the Google libultrahdr Rust binding at `imazen/libultrahdr-rs`) and the `tests/parity_libultrahdr.rs` C++ parity harness. The pure-Rust impl stands alone — parity is validated through the corpus-based parity tests + the CI Gain Map Interop workflow (which runs Google's `ultrahdr_app` subprocess against our output). The `ffi-tests` Cargo feature is now an empty stub (soft-removal) so `cargo build --features ffi-tests` is a no-op for one release; the stub will be deleted in the next breaking release. (commit bc0e12f4 + this prep)
+- `Result<T>` re-export now carries the `whereat::At<Error>` location annotation that `ultrahdr-core` adopted in lockstep. Match `e.error()` (borrow) or `e.into_inner()` (owned) on the returned error; bare `#[from] ultrahdr_rs::Error` still works for downstream error enums (the inner `Error` type is unchanged). (commit 813ec59)
+- Dropped the `libultrahdr_rs` FFI binding dep (the Google libultrahdr Rust binding at `imazen/libultrahdr-rs`) and the `tests/parity_libultrahdr.rs` C++ parity harness. The pure-Rust impl stands alone — parity is validated through the corpus-based parity tests + the CI Gain Map Interop workflow (which runs Google's `ultrahdr_app` subprocess against our output). The `ffi-tests` Cargo feature is now an empty stub (soft-removal) so `cargo build --features ffi-tests` is a no-op for one release; the stub will be deleted in the next breaking release. (commit 0a7b0fad + this prep)
 
 #### Added
-- `Decoder::decode_full_sdr(target_primaries)` — one-call HDR→SDR decode for display paths. Reconstructs linear-light HDR via `apply_gainmap` at the metadata's full `alternate_hdr_headroom`, auto-measures the source peak via the audited-winner `CllMeasure::measure_max` (MaxRgb, BT.2408), applies the audited-winner `Bt2446A` tone curve, and writes 8-bit sRGB RGBA. Skips the public HDR-roundtrip API for callers who only need SDR. Empirical basis: the 2026-06-22 audited shootout (`zen/zentone/benchmarks/shootout_2026-06-22_findings_v2.md`) — `Bt2446A` wins mean ΔE2000 by 2-5× over every channel-independent curve; `measure_max` wins 3 of 6 ranking criteria including `pct_above_de5` by 11 %. Gated behind the new `tonemap-bt2446a` Cargo feature (forwards to `ultrahdr-core/tonemap-bt2446a`; default-off, pulls archmage / magetypes / garb / libm via `zenpixels-convert`). (commit 602d2152)
+- `Decoder::decode_full_sdr(target_primaries)` — one-call HDR→SDR decode for display paths. Reconstructs linear-light HDR via `apply_gainmap` at the metadata's full `alternate_hdr_headroom`, auto-measures the source peak via the audited-winner `CllMeasure::measure_max` (MaxRgb, BT.2408), applies the audited-winner `Bt2446A` tone curve, and writes 8-bit sRGB RGBA. Skips the public HDR-roundtrip API for callers who only need SDR. Empirical basis: the 2026-06-22 audited shootout (`zen/zentone/benchmarks/shootout_2026-06-22_findings_v2.md`) — `Bt2446A` wins mean ΔE2000 by 2-5× over every channel-independent curve; `measure_max` wins 3 of 6 ranking criteria including `pct_above_de5` by 11 %. Gated behind the new `tonemap-bt2446a` Cargo feature (forwards to `ultrahdr-core/tonemap-bt2446a`; default-off, pulls archmage / magetypes / garb / libm via `zenpixels-convert`). (commit 2449aeda)
 - `codec::ZenDecodeError` implements `From<whereat::At<ultrahdr_core::Error>>`, bridging the `whereat`-annotated `Result<T>` that core entry points return onto the zencodec trait's bare-error contract. Lets `Decode::probe` / `decode` use `?` directly without manually unwrapping the location annotation. (this prep)
 - `UltraHdrDecoderConfig::probe` now attaches gain-map presence + metadata to the returned `ZenImageInfo` (`GainMapPresence::Available(GainMapInfo {…})` when Ultra HDR is detected, `Absent` for plain JPEGs). Callers can drive routing decisions before decode without a full decode pass. (this prep)
 
@@ -411,37 +411,37 @@ all of it ships together now.
 ### [0.3.5] - 2026-04-10
 
 #### Changed
-- Yanked 0.4.0 — `cargo semver-checks` confirmed no breaking changes vs 0.3.4, so this is a patch release instead (b448736)
-- Pinned `moxcms` to a concrete version for crates.io publish (d9f1305)
+- Yanked 0.4.0 — `cargo semver-checks` confirmed no breaking changes vs 0.3.4, so this is a patch release instead (74a315b)
+- Pinned `moxcms` to a concrete version for crates.io publish (890d9a3)
 
 ### [0.3.0] - 2026-03-29
 
 #### Changed
-- Added explicit `zenjpeg 0.7` version constraint (44081c0)
-- Updated to `zencodec` 0.1.8 API (b2841c5)
-- Required `zenpixels` 0.2.1 for gamut matrix, serde, ICC profiles, and bug fixes (126ba04)
+- Added explicit `zenjpeg 0.7` version constraint (ec23a0b)
+- Updated to `zencodec` 0.1.8 API (8467788)
+- Required `zenpixels` 0.2.1 for gamut matrix, serde, ICC profiles, and bug fixes (edaab89)
 
 ### [0.2.0] - 2026-02-21
 
 #### Changed
-- Adapted to new zenjpeg API and refreshed deps (45e4e40)
-- Updated README code examples for the 0.2.0 API (537e73b)
+- Adapted to new zenjpeg API and refreshed deps (2b9fcea)
+- Updated README code examples for the 0.2.0 API (ee5ab90)
 
 ### [0.1.1] - 2026-01-23
 
 #### Added
-- Streaming encode/decode pipelines and tonemapper exposed through the top-level crate (1be054d, 8887946, 149aff2)
-- `set_existing_gainmap()` for gain map reuse (4b25c6d)
+- Streaming encode/decode pipelines and tonemapper exposed through the top-level crate (30ff182, 8887946, 6f10dc2)
+- `set_existing_gainmap()` for gain map reuse (7b1f3c0)
 
 #### Changed
-- Renamed the `ultrahdr` crate to `ultrahdr-rs` to free the `ultrahdr` name on crates.io (c84d85d)
+- Renamed the `ultrahdr` crate to `ultrahdr-rs` to free the `ultrahdr` name on crates.io (b027007)
 
 ### [0.1.0] - 2026-01-13
 
 #### Added
-- Initial pure-Rust Ultra HDR encoder/decoder built on zenjpeg (46ad2be)
-- WASM build and test infrastructure (a127e64, d6f9679)
-- FFI parity test suite against libultrahdr (19b37e2)
+- Initial pure-Rust Ultra HDR encoder/decoder built on zenjpeg (6256770)
+- WASM build and test infrastructure (66e6939, f255df4)
+- FFI parity test suite against libultrahdr (03f2687)
 
 ## Workspace
 
@@ -454,7 +454,7 @@ all of it ships together now.
 - Pin JPEG metadata compatibility at `7cf22c68` and shared ICC recognition at
   `8f7ee871` in both root and fuzz workspaces. Default decode retains complete
   legacy single-chunk profiles; HDR rendering preserves the source gamut.
-- **Third-party requirements are now written as full `x.y.z`** (a9b4e88). Fifteen were truncated: `half` `"2.7"` → `"2.7.1"`, `bytemuck` `"1.14"` → `"1.25.2"`, `thiserror` `"2.0"` → `"2.0.20"`, `imgref` `"1.12"` → `"1.12.3"`, `rgb` `"0.8"` → `"0.8.53"`, `proptest` `"1.10"` → `"1.11.0"` and `criterion` `"0.8"` → `"0.8.2"` (workspace plus `ultrahdr-core`'s native-only dev-deps), `wasm-bindgen` `"0.2.110"` → `"0.2.127"`, `wasm-bindgen-test` `"0.3.60"` → `"0.3.77"`, `getrandom` `"0.3"` → `"0.3.4"`, `zune-image` `"0.5"` → `"0.5.0"`, `zune-core` `"0.5"` → `"0.5.3"`, `zune-jpeg` `"0.5"` → `"0.5.15"`, `which` `"8.0.2"` → `"8.0.6"` in `ultrahdr-rs`, and `libfuzzer-sys` `"0.4"` → `"0.4.13"` in `fuzz`. Each value is the version already resolved and tested against; `Cargo.lock` is byte-identical after the edit. This does raise the declared floor on a few — `bytemuck` 1.14 → 1.25.2 is the largest jump — which is additive rather than a semver break, but easy to lower if an older floor was load-bearing. `moxcms` is left as `">=0.8.1, <0.10"`, already fully specified and deliberately a range. No dependency was behind: `cargo outdated` cannot run in this workspace (it copies to a temp dir, which breaks the `../zenjpeg` path dep), so all eighteen direct third-party requirements were checked against the crates.io API by hand and every one is at its latest published version.
+- **Third-party requirements are now written as full `x.y.z`** (50e294a). Fifteen were truncated: `half` `"2.7"` → `"2.7.1"`, `bytemuck` `"1.14"` → `"1.25.2"`, `thiserror` `"2.0"` → `"2.0.20"`, `imgref` `"1.12"` → `"1.12.3"`, `rgb` `"0.8"` → `"0.8.53"`, `proptest` `"1.10"` → `"1.11.0"` and `criterion` `"0.8"` → `"0.8.2"` (workspace plus `ultrahdr-core`'s native-only dev-deps), `wasm-bindgen` `"0.2.110"` → `"0.2.127"`, `wasm-bindgen-test` `"0.3.60"` → `"0.3.77"`, `getrandom` `"0.3"` → `"0.3.4"`, `zune-image` `"0.5"` → `"0.5.0"`, `zune-core` `"0.5"` → `"0.5.3"`, `zune-jpeg` `"0.5"` → `"0.5.15"`, `which` `"8.0.2"` → `"8.0.6"` in `ultrahdr-rs`, and `libfuzzer-sys` `"0.4"` → `"0.4.13"` in `fuzz`. Each value is the version already resolved and tested against; `Cargo.lock` is byte-identical after the edit. This does raise the declared floor on a few — `bytemuck` 1.14 → 1.25.2 is the largest jump — which is additive rather than a semver break, but easy to lower if an older floor was load-bearing. `moxcms` is left as `">=0.8.1, <0.10"`, already fully specified and deliberately a range. No dependency was behind: `cargo outdated` cannot run in this workspace (it copies to a temp dir, which breaks the `../zenjpeg` path dep), so all eighteen direct third-party requirements were checked against the crates.io API by hand and every one is at its latest published version.
 - **`zencodec` / `zenpixels` / `zenpixels-convert` requirements now span the published minor and the next one.** `[workspace.dependencies]` becomes `zencodec >=0.1.26, <0.3.0` and `zenpixels >=0.2.14, <0.4.0`; `ultrahdr-core`'s `zenpixels-convert` becomes `>=0.2.15, <0.4.0`; the `ultrahdr-rs` dev-dep and `fuzz/Cargo.toml`'s `[dependencies.zencodec]` become `>=0.1.26, <0.3.0`. For a `0.x` crate Cargo treats the minor as the major, so the plain `"0.1.26"` meant `^0.1.26` = `>=0.1.26, <0.2.0` and a `zencodec 0.2.0` release would have been invisible until all four manifests were hand-edited — exactly the coordinated wave the 0.1.26 rollout above cost. Floors are unchanged and nothing newer is published, so resolution is identical: both this workspace and the separate `fuzz` workspace still resolve one registry `zencodec 0.1.26`, one `zenpixels 0.2.16`, one `zenpixels-convert 0.2.16`. The standing current-plus-next rule is documented in the zencodec repo's `CLAUDE.md`. `[patch.crates-io]` entries are untouched — a patch replaces the source regardless of the requirement.
 - **zencodec 0.1.26 from the registry.** `[workspace.dependencies] zencodec` moves `0.1.23 → 0.1.26` and the `[patch.crates-io] zencodec = { git …, rev = "c3220d51" }` entry (a pre-release flat-taxonomy build, pinned while 0.1.26 was unpublished) is dropped; `fuzz/Cargo.toml`'s minimum moves `0.1.13 → 0.1.26` to match. `Cargo.lock` previously resolved TWO zencodecs (registry 0.1.26 through the sibling `zenjpeg` path dep, git 0.1.25 through the patch); it now carries exactly one, registry 0.1.26. No source changes were needed — ultrahdr does not implement `CategorizedError`, and every zencodec API it uses (`gainmap`, decode/encode traits, `ResourceLimits`) has the same shape in 0.1.26.
 - Overhauled the repo README to the zen-family conventions (inline shields.io badge row, `## Quick start`, absolute links, crosslink footer) and added a generated crates.io variant `README.crates.md` (CI-badge-only, regenerated from `README.md`); both `ultrahdr-core` and `ultrahdr-rs` now point `readme` at it so crates.io renders the trimmed version.
@@ -503,20 +503,20 @@ all of it ships together now.
 
 ### 2026-04 — Tooling
 
-- Nightly fuzz workflow: 60 s on push, 5 min nightly (aa66e35)
-- Added 5 cargo-fuzz targets plus a custom JPEG dictionary (2f77e48)
-- Committed fuzz infrastructure — seeds, dictionary, lockfile (9cd277b)
-- Gitignored tooling noise (`.superwork/`, `.zenbench/`, etc.) and excluded it from published packages (b93ba96)
+- Nightly fuzz workflow: 60 s on push, 5 min nightly (d6117ad)
+- Added 5 cargo-fuzz targets plus a custom JPEG dictionary (1b1a480)
+- Committed fuzz infrastructure — seeds, dictionary, lockfile (81d15da)
+- Gitignored tooling noise (`.superwork/`, `.zenbench/`, etc.) and excluded it from published packages (acb2a23)
 
 ### 2026-03 — CI & Deps
 
-- Tested the `zencodec` feature in CI alongside XMP / ISO 21496 parity tests (b71611a)
-- Fixed `wasm-bench` build flags for edition 2024 and WASI cap-lints (fe21c23, 7bb494b, 642db55, f07c1b8, cd094fb, d24e3b3)
-- Replaced local path dependencies with crates.io versions across the workspace (31e0bb1)
+- Tested the `zencodec` feature in CI alongside XMP / ISO 21496 parity tests (eca276d)
+- Fixed `wasm-bench` build flags for edition 2024 and WASI cap-lints (7d8177a, 7bb494b, 642db55, f07c1b8, cd094fb, 944f19f)
+- Replaced local path dependencies with crates.io versions across the workspace (c8c1740)
 
 ### 2026-01 — Initial Infrastructure
 
-- Added cross-platform SIMD benchmarking via archmage / magetypes (c58f543)
-- Added criterion benchmarks for core gain map operations (f1d2f39)
-- Added WASI benchmark testing with wasmtime (1253735)
-- Added WASM SIMD128 build support and `justfile` targets (413bede)
+- Added cross-platform SIMD benchmarking via archmage / magetypes (9972955)
+- Added criterion benchmarks for core gain map operations (6566ced)
+- Added WASI benchmark testing with wasmtime (48ca3e9)
+- Added WASM SIMD128 build support and `justfile` targets (8afd076)
