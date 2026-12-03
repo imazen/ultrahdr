@@ -35,12 +35,12 @@
 use alloc::borrow::Cow;
 
 use zencodec::decode::{
-    Decode, DecodeCapabilities, DecodeJob, DecodeOutput, DecoderConfig, OutputInfo,
+    Decode, DecodeCapabilities, DecodeJob, DecodeOutput, DecoderConfig, OutputInfo, Unsupported,
 };
 use zencodec::gainmap::{GainMapInfo, GainMapPresence};
 use zencodec::{
     ImageFormat as ZenImageFormat, ImageInfo as ZenImageInfo, LimitExceeded, ResourceLimits,
-    Unsupported, UnsupportedOperation,
+    UnsupportedOperation,
 };
 use zenpixels::{PixelBuf, PixelFormat};
 
@@ -158,6 +158,10 @@ impl<'a> DecodeJob<'a> for UltraHdrDecodeJob {
     fn with_limits(mut self, limits: ResourceLimits) -> Self {
         self.limits = Some(limits);
         self
+    }
+
+    fn wrap_sink_error(err: zencodec::decode::SinkError) -> Self::Error {
+        ZenDecodeError::Sink(err)
     }
 
     fn probe(&self, data: &[u8]) -> Result<ZenImageInfo, Self::Error> {

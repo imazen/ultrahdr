@@ -21,7 +21,7 @@ path = "../ultrahdr-rs"
 
 [dependencies.zenjpeg]
 git = "https://github.com/imazen/zenjpeg"
-rev = "80dac328d0b9279413d037c0291477c8df6ae53b"
+rev = "0a2d8858a4aa4e13e06b9e9e4f512bf86df44388"
 
 [dependencies.zencodec]
 version = ">=0.2.0, <0.4.0"
