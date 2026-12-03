@@ -12,9 +12,97 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://www.imazen.io/badges/ultrahdr-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="https://www.imazen.io/badges/ultrahdr-light.svg">
-    <img alt="Imazen-Supported ultrahdr spec plate" src="https://www.imazen.io/badges/ultrahdr.svg">
+    <img alt="Imazen Support ultrahdr spec plate" src="https://www.imazen.io/badges/ultrahdr.svg">
   </picture>
 </a>
+
+> **Support Tier 3 (Best-Effort) — First-Class Gain Maps Now Live in `zenpixels` / `zencodec`.**
+> Gain maps now have first-class, cross-format support across the zen codec ecosystem via [`zenpixels`](https://github.com/imazen/zenpixels) (`GainMapMetadata`, `PixelBuf`), [`zenpixels-convert`](https://github.com/imazen/zenpixels) (`hdr::Bt2446A`, `hdr::SoftCompress`), and [`zencodec`](https://github.com/imazen/zencodec) (`GainMapRender`, `DecodedGainMap`, `EncodeJob::with_gain_map_pixels`). Going forward, `ultrahdr` will transition to a thin wrapper over those shared APIs. For new projects — especially multi-format HDR workflows — use the `zencodec` + `zenpixels` / `zencodecs` APIs below directly.
+
+## Cross-Format Gain Maps via `zencodec` + `zenpixels` (Recommended)
+
+Every gain-map-capable zen codec speaks the exact same ISO 21496-1 [`zenpixels::GainMapMetadata`] + [`zencodec`] trait contract (and [`zencodecs`](https://github.com/imazen/zenpipe) dispatches across them automatically):
+
+| Format | Crate | Container Carrier | Decode / Reconstruct HDR | Extract & Transcode | Encode |
+|---|---|---|---|---|---|
+| **JPEG UltraHDR** | [`zenjpeg`](https://github.com/imazen/zenjpeg) | MPF + ISO 21496-1 APP2 / XMP | Yes | Yes | Yes |
+| **AVIF** | [`zenavif`](https://github.com/imazen/zenavif) | ISO 21496-1 `tmap` derived item | Yes | Yes | Yes |
+| **JPEG XL** | [`zenjxl`](https://github.com/imazen/zenjxl) | `jhgm` gain-map box | Yes | Yes | Yes |
+| **HEIC / HEIF** | [`heic`](https://github.com/imazen/heic) | ISO 21496-1 `tmap` / Apple HDR | Yes | Yes | Decode-only |
+
+### 1. Decode & Reconstruct HDR (JPEG, AVIF, JXL, or HEIC)
+
+The same `zencodec::GainMapRender` call works across `zenjpeg`, `zenavif`, `zenjxl`, `heic`, and unified `zencodecs::DecodeRequest`:
+
+```rust
+use zencodec::decode::{DecodeJob, Decoder, DecoderConfig};
+use zencodec::GainMapRender;
+
+// Works identically with zenjpeg::JpegDecoderConfig, zenavif::AvifDecoderConfig,
+// zenjxl::JxlDecoderConfig, or heic::HeicDecoderConfig:
+fn decode_hdr_any<C: DecoderConfig>(config: &C, encoded: &[u8]) -> Result<zencodec::decode::DecodeOutput, C::Error> {
+    let info = config.probe_header(encoded)?;
+    let render = if info.gain_map.is_present() {
+        // 4.0x linear display headroom (1.0 = SDR, None = full encoded max headroom)
+        GainMapRender::ReconstructHdr { target_headroom: Some(4.0) }
+    } else {
+        GainMapRender::BaseOnly
+    };
+
+    config
+        .job()
+        .with_gain_map_render(render)
+        .decoder(std::borrow::Cow::Borrowed(encoded), &[])?
+        .decode()
+}
+```
+
+Or with automatic format detection via [`zencodecs`](https://github.com/imazen/zenpipe) (handles JPEG, AVIF, JXL, and HEIC in one call):
+
+```rust
+use zencodec::GainMapRender;
+use zencodecs::DecodeRequest;
+
+let output = DecodeRequest::new(encoded_bytes)
+    .with_gain_map_render(GainMapRender::ReconstructHdr { target_headroom: Some(4.0) })
+    .decode()?;
+```
+
+### 2. Extract & Transcode Gain Maps Across Formats (e.g. HEIC/AVIF/JXL → JPEG or JPEG → AVIF/JXL)
+
+Decode with `GainMapRender::Components` to obtain both the SDR base pixels and the normalized `zencodec::gainmap::DecodedGainMap` (`zenpixels::PixelBuf` + `zenpixels::GainMapMetadata`), then hand it to any `zencodec::encode::EncodeJob` via `with_gain_map_pixels` (or `with_gain_map_encoded` for zero-reencode same-format pass-through):
+
+```rust
+use zencodec::decode::{DecodeJob, Decoder, DecoderConfig};
+use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+use zencodec::gainmap::DecodedGainMap;
+use zencodec::GainMapRender;
+
+fn transcode_with_gain_map<D: DecoderConfig, E: EncoderConfig>(
+    dec_cfg: &D,
+    enc_cfg: &E,
+    input: &[u8],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    // 1. Decode SDR base + extract normalized gain map (works from HEIC, AVIF, JXL, or JPEG)
+    let decoded = dec_cfg
+        .job()
+        .with_gain_map_render(GainMapRender::Components)
+        .decoder(std::borrow::Cow::Borrowed(input), &[])?
+        .decode()?;
+
+    // 2. Attach gain map pixels + ISO 21496-1 metadata to target encoder (JPEG, AVIF, or JXL)
+    let mut job = enc_cfg.job();
+    if let Some(gm) = decoded.extras::<DecodedGainMap>().cloned() {
+        job = job.with_gain_map_pixels(gm)?;
+    }
+
+    let out = job.encoder()?.encode(decoded.pixels())?;
+    Ok(out.into_vec())
+}
+```
+
+For HDR-to-SDR tone mapping and gamut compression when building gain maps from scratch, use `zenpixels_convert::hdr::{Bt2446A, SoftCompress, LightLevelHistogram}`.
+
 
 Pure-Rust encoder and decoder for [Ultra HDR](https://developer.android.com/media/platform/hdr-image-format) gain map JPEGs. An Ultra HDR file is a normal SDR JPEG with a second JPEG (the gain map) and a small block of metadata stapled onto it; HDR-capable readers reconstruct an HDR image, everything else sees the SDR base. This workspace ships the gain map math (`ultrahdr-core`) and a JPEG-bundled encoder/decoder (`ultrahdr-rs`) built on [zenjpeg](https://github.com/imazen/zenjpeg).
 
@@ -325,7 +413,7 @@ Bit-exact `applyGain` and `applyGainCore` parity against libultrahdr and libavif
 - [`libultrahdr`](https://github.com/google/libultrahdr) (reference implementation)
 
 ## License & Support
-**Imazen-Supported:** Tier 2 — Active Development · **API (Semver):** Evolving
+**Imazen Support:** Tier 3 — Best-Effort / Niche · **API (Semver):** Evolving
 
 Sustainably maintained by [Imazen](https://www.imazen.io). Our business, for the last 15 years, has been entirely focused on providing reliable OSS libraries, tools, and imaging servers to developers. Need our dual-licensed `zen*` codecs or imaging servers in closed-source or SaaS projects? One [All Products Pack](https://www.imazen.io/pricing) commercial-permissive license covers all of them (starting at $1 for qualifying startups/OSS).
 
