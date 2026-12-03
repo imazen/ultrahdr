@@ -27,7 +27,7 @@ exclude = [
 
 [dependencies]
 # Private implementation; shared types remain owned by zencodec.
-zenmeta = { version = "0.2.0", default-features = false, features = ["xmp"] }
+zenmeta = { version = "0.2.0", default-features = false, features = ["xmp", "gainmap"] }
 # Core gain map math and metadata
 ultrahdr-core = { workspace = true }
 

@@ -93,13 +93,16 @@ pub use types::{
     validate_ultrahdr_slice,
 };
 
-// Re-export from zencodec (canonical gain map metadata types)
+// Re-export from zenpixels / zenmeta (canonical gain map metadata types)
 pub use types::{
     Fraction, GainMapChannel, GainMapMetadata, Iso21496Format, UnsignedFraction,
     full_reconstruction_boost,
 };
-pub use zencodec::GainMapParams;
-pub use zencodec::gainmap::{parse_iso21496_fmt, serialize_iso21496_fmt};
+pub use zenmeta::gainmap::{
+    parse_iso21496_metadata as parse_iso21496_fmt,
+    serialize_iso21496_metadata as serialize_iso21496_fmt,
+};
+pub use zenpixels::GainMapMetadata as GainMapParams;
 
 // Re-export enough for convenience
 pub use enough::{Stop, StopReason, Unstoppable};

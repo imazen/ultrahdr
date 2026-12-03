@@ -656,7 +656,7 @@ mod tests {
         assert_eq!(gainmap.channels, 1);
 
         // Check metadata is populated
-        assert!(metadata.channels[0].max >= 1.0);
+        assert!(metadata.channel(0).max_gain_stops().to_f64() >= 1.0);
     }
 
     // ========================================================================
@@ -999,22 +999,23 @@ mod tests {
         let (gainmap, metadata) =
             compute_gainmap(&hdr, &sdr, &config, enough::Unstoppable).unwrap();
 
-        for ch in &metadata.channels {
-            assert_eq!(
-                ch.min,
-                (config.min_boost as f64).log2(),
+        for i in 0..3 {
+            let ch = metadata.channel(i);
+            assert!(
+                (ch.min_gain_stops().to_f64() - (config.min_boost as f64).log2()).abs() < 1e-6,
                 "declared min must be the quantization grid bottom"
             );
-            assert_eq!(
-                ch.max,
-                (config.max_boost as f64).log2(),
+            assert!(
+                (ch.max_gain_stops().to_f64() - (config.max_boost as f64).log2()).abs() < 1e-6,
                 "declared max must be the quantization grid top"
             );
         }
-        assert_eq!(metadata.base_hdr_headroom, 0.0);
-        assert_eq!(
-            metadata.alternate_hdr_headroom,
-            (config.alternate_hdr_headroom as f64).log2(),
+        assert_eq!(metadata.base_hdr_headroom().to_f64(), 0.0);
+        assert!(
+            (metadata.alternate_hdr_headroom().to_f64()
+                - (config.alternate_hdr_headroom as f64).log2())
+            .abs()
+                < 1e-6,
             "content max (~2.23) below configured headroom must not shrink it"
         );
 
@@ -1053,18 +1054,17 @@ mod tests {
 
         let sdr_lum = srgb_eotf(186.0 / 255.0);
         let true_gain = ((2.0 + config.alternate_offset) / (sdr_lum + config.base_offset)) as f64;
-        for ch in &metadata.channels {
+        for i in 0..3 {
+            let max = metadata.channel(i).max_gain_stops().to_f64();
             assert!(
-                ch.max < (config.max_boost as f64).log2() - 1.0,
-                "declared max {} must be the measured content range, not the \
+                max < (config.max_boost as f64).log2() - 1.0,
+                "declared max {max} must be the measured content range, not the \
                  configured {} (log2)",
-                ch.max,
                 (config.max_boost as f64).log2()
             );
             assert!(
-                (ch.max - true_gain.log2()).abs() < 0.1,
-                "declared max {} should sit at the measured max gain {}",
-                ch.max,
+                (max - true_gain.log2()).abs() < 0.1,
+                "declared max {max} should sit at the measured max gain {}",
                 true_gain.log2()
             );
         }
@@ -1074,7 +1074,9 @@ mod tests {
         // (much finer) narrowed step.
         let lut = crate::gainmap::apply::GainMapLut::new(&metadata, 1.0);
         let recovered = lut.lookup_luminance(gainmap.data[0])[0];
-        let narrowed_step = ((metadata.channels[0].max - metadata.channels[0].min) / 255.0) as f32;
+        let narrowed_step = ((metadata.channel(0).max_gain_stops().to_f64()
+            - metadata.channel(0).min_gain_stops().to_f64())
+            / 255.0) as f32;
         assert!(
             (recovered.ln() - (true_gain as f32).ln()).abs()
                 <= (narrowed_step * core::f32::consts::LN_2) * 0.75 + 1e-4,
@@ -1115,8 +1117,10 @@ mod tests {
         );
         // And the fit grid is dramatically finer: uniform content collapses
         // to the minimum span (1/16 stop over 255 codes) vs 5.62 stops.
-        let span_fit = meta_fit.channels[0].max - meta_fit.channels[0].min;
-        let span_cfg = meta_cfg.channels[0].max - meta_cfg.channels[0].min;
+        let span_fit = meta_fit.channel(0).max_gain_stops().to_f64()
+            - meta_fit.channel(0).min_gain_stops().to_f64();
+        let span_cfg = meta_cfg.channel(0).max_gain_stops().to_f64()
+            - meta_cfg.channel(0).min_gain_stops().to_f64();
         assert!(
             span_fit < span_cfg / 8.0,
             "measured span {span_fit} should be far narrower than configured {span_cfg}"
@@ -1136,13 +1140,15 @@ mod tests {
         let (gainmap, metadata) =
             compute_gainmap_content_fit(hdr.as_view(), sdr.as_view(), &config, enough::Unstoppable)
                 .unwrap();
-        for ch in &metadata.channels {
+        for i in 0..3 {
+            let min = metadata.channel(i).min_gain_stops().to_f64();
+            let max = metadata.channel(i).max_gain_stops().to_f64();
             assert!(
-                (ch.max - ch.min) as f32 >= CONTENT_FIT_MIN_SPAN_STOPS * 0.99,
+                (max - min) as f32 >= CONTENT_FIT_MIN_SPAN_STOPS * 0.99,
                 "grid span {} collapsed below the minimum",
-                ch.max - ch.min
+                max - min
             );
-            assert!(ch.max.is_finite() && ch.min.is_finite());
+            assert!(max.is_finite() && min.is_finite());
         }
         assert!(gainmap.data.iter().all(|&b| b == gainmap.data[0]));
     }

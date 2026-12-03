@@ -438,11 +438,11 @@ impl AdaptiveTonemapper {
     /// `[0.0,` [`crate::limits::MAX_HEADROOM_MAGNITUDE`]`]` before `2^h` so
     /// hostile metadata cannot store `+inf` in `max_hdr_observed`.
     pub fn from_gainmap(metadata: &GainMapMetadata) -> Self {
-        let headroom = (metadata.alternate_hdr_headroom as f32)
+        let headroom = (metadata.alternate_hdr_headroom().to_f64() as f32)
             .clamp(0.0, crate::limits::MAX_HEADROOM_MAGNITUDE as f32);
         Self {
             mode: TonemapMode::GainMapInverse(GainMapInverter {
-                metadata: metadata.clone(),
+                metadata: *metadata,
             }),
             max_hdr_observed: 2.0f32.powf(headroom),
             stats: FitStats::default(),
@@ -526,12 +526,15 @@ impl AdaptiveTonemapper {
                 // future LUT change cannot reintroduce `+inf` / `NaN` here.
                 let safe = |g: f32| if g.abs() < 1e-30 { 1.0 } else { g };
                 let sdr_linear = [
-                    (hdr_linear[0] + metadata.channels[0].alternate_offset as f32) / safe(gain[0])
-                        - metadata.channels[0].base_offset as f32,
-                    (hdr_linear[1] + metadata.channels[1].alternate_offset as f32) / safe(gain[1])
-                        - metadata.channels[1].base_offset as f32,
-                    (hdr_linear[2] + metadata.channels[2].alternate_offset as f32) / safe(gain[2])
-                        - metadata.channels[2].base_offset as f32,
+                    (hdr_linear[0] + metadata.channel(0).alternate_offset().to_f32())
+                        / safe(gain[0])
+                        - metadata.channel(0).base_offset().to_f32(),
+                    (hdr_linear[1] + metadata.channel(1).alternate_offset().to_f32())
+                        / safe(gain[1])
+                        - metadata.channel(1).base_offset().to_f32(),
+                    (hdr_linear[2] + metadata.channel(2).alternate_offset().to_f32())
+                        / safe(gain[2])
+                        - metadata.channel(2).base_offset().to_f32(),
                 ];
 
                 let out_idx = (y as usize) * out_stride + (x as usize) * 4;
@@ -1271,7 +1274,8 @@ fn sample_gainmap_at(
 /// guard for callers that skipped [`crate::types::validate_gainmap_metadata`];
 /// validated metadata can never reach the clamp boundary.
 fn decode_gain_value(normalized: f32, metadata: &GainMapMetadata, channel: usize) -> f32 {
-    let gamma = metadata.channels[channel].gamma as f32;
+    let ch = metadata.channel(channel);
+    let gamma = ch.gamma().to_f64() as f32;
     let linear = if gamma != 1.0 && gamma > 0.0 {
         normalized.powf(1.0 / gamma)
     } else {
@@ -1280,8 +1284,8 @@ fn decode_gain_value(normalized: f32, metadata: &GainMapMetadata, channel: usize
 
     // Convert log2 domain to natural log for exp() math
     let ln2 = core::f64::consts::LN_2;
-    let log_min = (metadata.channels[channel].min * ln2) as f32;
-    let log_max = (metadata.channels[channel].max * ln2) as f32;
+    let log_min = (ch.min_gain_stops().to_f64() * ln2) as f32;
+    let log_max = (ch.max_gain_stops().to_f64() * ln2) as f32;
     let log_gain = log_min + linear * (log_max - log_min);
 
     let gain = log_gain.exp();

@@ -6,8 +6,10 @@ use ultrahdr_core::{
     TransferFunction, Unstoppable, limits, pixel_buffer_from_vec, validate_ultrahdr_dimensions,
 };
 use whereat::at;
-use zencodec::gainmap::{ISO_21496_1_URN, Iso21496Format, parse_iso21496_fmt};
 use zenjpeg::container::marker::find_jpeg_boundaries;
+use zenmeta::gainmap::{
+    ISO_21496_1_URN, Iso21496Format, parse_iso21496_metadata as parse_iso21496_fmt,
+};
 use zenmeta::xmp::gainmap::parse_xmp;
 
 use crate::container::{self, AppSegment};
@@ -267,12 +269,18 @@ impl<'a> Decoder<'a> {
             .read_info(gainmap_data)
             .ok()
             .map(|info| info.num_components);
+        let has_iso = zenjpeg::container::marker::iter(gainmap_data)
+            .filter(|s| s.kind == zenjpeg::container::marker::MarkerKind::App(2))
+            .filter(|s| s.payload.starts_with(ISO_21496_1_URN))
+            .any(|s| parse_iso21496_fmt(s.payload, Iso21496Format::JpegApp2BodyWithUrn).is_ok());
         let single_channel = if encoded_channels == Some(1) {
             Some(true)
+        } else if has_iso {
+            Some(false)
         } else {
             self.metadata
                 .as_ref()
-                .map(|m| m.iso_channel_count().is_none() && m.is_single_channel())
+                .map(|m| !m.channels().is_multichannel())
         };
 
         if single_channel != Some(false) {
@@ -459,7 +467,7 @@ impl<'a> Decoder<'a> {
             .as_ref()
             .ok_or_else(|| at!(Error::DecodeError("No gain map metadata".into())))?;
         let display_boost = 2.0f32
-            .powf((metadata.alternate_hdr_headroom as f32).max(0.0))
+            .powf((metadata.alternate_hdr_headroom().to_f64() as f32).max(0.0))
             .max(1.0);
         let hdr = self.decode_hdr_with_format(display_boost, HdrOutputFormat::LinearFloat)?;
 
@@ -564,8 +572,8 @@ impl<'a> Decoder<'a> {
             self.is_ultrahdr = true;
             // Try parsing numeric metadata from primary XMP (legacy format)
             if let Ok(parsed) = parse_xmp(&xmp_str)
-                && (parsed.params.alternate_hdr_headroom != 0.0
-                    || parsed.params.channels[0].max != 0.0)
+                && (parsed.params.alternate_hdr_headroom().to_f64() != 0.0
+                    || parsed.params.channel(0).max_gain_stops().to_f64() != 0.0)
             {
                 self.metadata = Some(parsed.params);
             }

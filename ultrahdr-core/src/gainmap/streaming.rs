@@ -43,7 +43,7 @@
 //! let width = 8u32;
 //! let height = 8u32;
 //! let gainmap = GainMap::new(width, height)?;
-//! let metadata = GainMapMetadata::default();
+//! let metadata = GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
 //!
 //! let mut decoder =
 //!     RowDecoder::new(gainmap, metadata, width, height, 4.0, ColorPrimaries::Bt709)?;
@@ -149,14 +149,14 @@ impl RowDecoder {
         let shepards =
             super::apply::ShepardsLut::try_new(width, height, gainmap.width, gainmap.height);
         let base_offset = [
-            metadata.channels[0].base_offset as f32,
-            metadata.channels[1].base_offset as f32,
-            metadata.channels[2].base_offset as f32,
+            metadata.channel(0).base_offset().to_f32(),
+            metadata.channel(1).base_offset().to_f32(),
+            metadata.channel(2).base_offset().to_f32(),
         ];
         let alternate_offset = [
-            metadata.channels[0].alternate_offset as f32,
-            metadata.channels[1].alternate_offset as f32,
-            metadata.channels[2].alternate_offset as f32,
+            metadata.channel(0).alternate_offset().to_f32(),
+            metadata.channel(1).alternate_offset().to_f32(),
+            metadata.channel(2).alternate_offset().to_f32(),
         ];
         let row_pixels = width as usize;
 
@@ -439,14 +439,14 @@ impl StreamDecoder {
         let weight = super::apply::calculate_weight(display_boost, &metadata);
         let lut = (weight != 0.0).then(|| super::apply::GainMapLut::new(&metadata, weight));
         let base_offset = [
-            metadata.channels[0].base_offset as f32,
-            metadata.channels[1].base_offset as f32,
-            metadata.channels[2].base_offset as f32,
+            metadata.channel(0).base_offset().to_f32(),
+            metadata.channel(1).base_offset().to_f32(),
+            metadata.channel(2).base_offset().to_f32(),
         ];
         let alternate_offset = [
-            metadata.channels[0].alternate_offset as f32,
-            metadata.channels[1].alternate_offset as f32,
-            metadata.channels[2].alternate_offset as f32,
+            metadata.channel(0).alternate_offset().to_f32(),
+            metadata.channel(1).alternate_offset().to_f32(),
+            metadata.channel(2).alternate_offset().to_f32(),
         ];
         let gm_buffer = GainMapRingBuffer::new(gm_width, gm_channels, 16);
         let row_pixels = sdr_width as usize;
@@ -1443,7 +1443,7 @@ mod tests {
         let (gainmap, metadata) = encoder.finish().unwrap();
         assert_eq!(gainmap.width, 2);
         assert_eq!(gainmap.height, 2);
-        assert!(metadata.channels[0].max >= 1.0);
+        assert!(metadata.channel(0).max_gain_stops().to_f64() >= 1.0);
     }
 
     /// #33: streaming encoders hand out bytes quantized on the CONFIG grid
@@ -1474,9 +1474,10 @@ mod tests {
         }
         let (gainmap, metadata) = encoder.finish().unwrap();
 
-        for ch in &metadata.channels {
-            assert_eq!(ch.min, (config.min_boost as f64).log2());
-            assert_eq!(ch.max, (config.max_boost as f64).log2());
+        for i in 0..3 {
+            let ch = metadata.channel(i);
+            assert!((ch.min_gain_stops().to_f64() - (config.min_boost as f64).log2()).abs() < 1e-6);
+            assert!((ch.max_gain_stops().to_f64() - (config.max_boost as f64).log2()).abs() < 1e-6);
         }
 
         let true_gain = (0.5 + config.alternate_offset) / (0.18 + config.base_offset);
@@ -1514,9 +1515,10 @@ mod tests {
         }
         let (gainmap, metadata) = encoder.finish().unwrap();
 
-        for ch in &metadata.channels {
-            assert_eq!(ch.min, (config.min_boost as f64).log2());
-            assert_eq!(ch.max, (config.max_boost as f64).log2());
+        for i in 0..3 {
+            let ch = metadata.channel(i);
+            assert!((ch.min_gain_stops().to_f64() - (config.min_boost as f64).log2()).abs() < 1e-6);
+            assert!((ch.max_gain_stops().to_f64() - (config.max_boost as f64).log2()).abs() < 1e-6);
         }
 
         let true_gain = (0.5 + config.alternate_offset) / (0.18 + config.base_offset);
@@ -1780,7 +1782,7 @@ mod tests {
         let (gainmap, metadata) = encoder.finish().unwrap();
         assert_eq!(gainmap.width, 2);
         assert_eq!(gainmap.height, 2);
-        assert!(metadata.channels[0].max >= 1.0);
+        assert!(metadata.channel(0).max_gain_stops().to_f64() >= 1.0);
         // The batch call should have produced the same number of gm rows
         // as the total gm height (2), since all input was provided at once.
         assert_eq!(gm_rows.len(), 2);

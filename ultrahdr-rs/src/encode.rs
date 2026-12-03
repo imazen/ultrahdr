@@ -10,10 +10,12 @@ use ultrahdr_core::{PixelFormat, Stop, TransferFunction, Unstoppable};
 use ultrahdr_core::{GainMap, PixelBuffer, clone_pixel_buffer, pixel_buffer_from_vec};
 
 use whereat::at;
-use zencodec::Iso21496Format;
-use zencodec::gainmap::{ISO_21496_1_PRIMARY_APP2_BODY, serialize_iso21496_fmt};
 use zenjpeg::container::mpf::create_mpf_header;
 use zenjpeg::container::xmp::create_xmp_app1_marker;
+use zenmeta::gainmap::{
+    ISO_21496_1_PRIMARY_APP2_BODY, Iso21496Format,
+    serialize_iso21496_metadata as serialize_iso21496_fmt,
+};
 use zenmeta::xmp::gainmap::{generate_gainmap_xmp, generate_primary_xmp};
 use zenpixels::ColorSpace;
 
@@ -222,12 +224,14 @@ pub fn encode_ultrahdr_with_metadata_policy(
             "unsupported output color primaries".into()
         )));
     }
-    metadata
-        .validate()
-        .map_err(|e| at!(Error::InvalidPixelData(e.to_string())))?;
-    if metadata.backward_direction
-        || metadata.base_hdr_headroom > metadata.alternate_hdr_headroom
-        || !metadata.use_base_color_space
+    if !metadata.is_valid() {
+        return Err(at!(Error::InvalidPixelData(
+            "invalid gain-map metadata".into()
+        )));
+    }
+    if metadata.backward_direction() == Some(true)
+        || metadata.base_hdr_headroom().to_f64() > metadata.alternate_hdr_headroom().to_f64()
+        || metadata.application_space() != zenpixels::GainMapColorSpace::Base
     {
         return Err(at!(Error::InvalidPixelData(
             "XMP output cannot preserve this gain-map direction/color-space contract".into()

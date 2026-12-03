@@ -118,16 +118,9 @@ impl AppleHdrInfo {
 /// gain-map round-trip test is the authority on fidelity.
 pub fn from_apple_headroom(info: &AppleHdrInfo) -> Option<GainMapMetadata> {
     let stops = info.headroom_stops()?;
-    // `GainMapParams` is `#[non_exhaustive]`: build via Default + field set.
-    let mut params = GainMapMetadata::default();
-    params.base_hdr_headroom = 0.0;
-    params.alternate_hdr_headroom = stops;
-    for ch in &mut params.channels {
-        ch.min = 0.0;
-        ch.max = stops;
-        ch.gamma = 1.0;
-    }
-    Some(params)
+    Some(crate::types::metadata_from_arrays(
+        [0.0; 3], [stops; 3], [1.0; 3], [0.0; 3], [0.0; 3], 0.0, stops, true, false,
+    ))
 }
 
 /// Extract Apple HDR info directly from EXIF TIFF bytes (e.g. the payload of a
@@ -209,14 +202,15 @@ mod tests {
             hdr_image_type: Some(3),
         };
         let p = from_apple_headroom(&hi).unwrap();
-        assert!((p.alternate_hdr_headroom - 3.0).abs() < 1e-9);
-        assert_eq!(p.base_hdr_headroom, 0.0);
-        for ch in &p.channels {
-            assert_eq!(ch.min, 0.0);
-            assert!((ch.max - 3.0).abs() < 1e-9);
-            assert_eq!(ch.gamma, 1.0);
+        assert!((p.alternate_hdr_headroom().to_f64() - 3.0).abs() < 1e-6);
+        assert_eq!(p.base_hdr_headroom().to_f64(), 0.0);
+        for i in 0..3 {
+            let ch = p.channel(i);
+            assert_eq!(ch.min_gain_stops().to_f64(), 0.0);
+            assert!((ch.max_gain_stops().to_f64() - 3.0).abs() < 1e-6);
+            assert_eq!(ch.gamma().to_f64(), 1.0);
         }
-        assert!(p.validate().is_ok());
+        assert!(p.is_valid());
     }
 
     /// Build a big-endian Apple MakerNote blob carrying the three HDR tags and

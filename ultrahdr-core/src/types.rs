@@ -8,6 +8,9 @@
 //! The gain map byte buffer is [`GainMap`], kept bespoke because its bytes
 //! are log2-quantized gain, not color samples with a transfer function.
 
+#[cfg(not(feature = "std"))]
+use num_traits::Float;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -152,7 +155,7 @@ pub fn descriptor_for(
             transfer,
             range: SignalRange::Full,
             alpha,
-            white: None,
+            diffuse_white: None,
         }
     } else {
         ColorSpace::Rgb {
@@ -160,7 +163,7 @@ pub fn descriptor_for(
             transfer,
             range: SignalRange::Full,
             alpha,
-            white: None,
+            diffuse_white: None,
         }
     };
     zenpixels::PixelFormat::new_const(format, color)
@@ -202,8 +205,8 @@ pub enum GainMapEncodingFormat {
 
 /// Wire format variant for ISO 21496-1 gain map metadata serialization.
 ///
-/// Re-exported from [`zencodec::gainmap::Iso21496Format`].
-pub use zencodec::Iso21496Format;
+/// Re-exported from [`zenmeta::gainmap::Iso21496Format`].
+pub use zenmeta::gainmap::Iso21496Format;
 
 // ============================================================================
 // ultrahdr-core-specific validators
@@ -433,70 +436,65 @@ impl GainMap {
 
 /// ISO 21496-1 gain map metadata.
 ///
-/// Canonical [`zencodec::GainMapParams`] type. All gains and headroom values
-/// are stored in **log2 domain** to match the ISO 21496-1 wire format.
-pub type GainMapMetadata = zencodec::GainMapParams;
+/// Canonical [`zenpixels::GainMapMetadata`] type. All gains and headroom values
+/// are stored as exact rationals in the **log2 domain** matching ISO 21496-1.
+pub type GainMapMetadata = zenpixels::GainMapMetadata;
 
 /// The display boost for a full reconstruction at the gain map's encoded
 /// maximum — the `GainMapRender::ReconstructHdr { target_headroom: None }`
 /// semantics: the alternate image's linear headroom, clamped to ≥ 1.0.
-///
-/// This is the **canonical rounding route**: f64 `exp2` of the log2
-/// headroom ([`linear_alternate_headroom`]), rounded to f32 once. Adapters
-/// must use this (not `2f32.powf(stops as f32)`, which double-rounds and
-/// can land 1 ULP away) so reconstructions of the same parameters are
-/// bit-identical across codecs (imazen/heic#20: the corpus 1520 file's
-/// stops value rounds to `0x40caa5da` via `powf` but `0x40caa5db` via this
-/// route, flipping 0.32% of PQ16 samples by one LSB downstream).
-///
-/// [`linear_alternate_headroom`]: zencodec::GainMapParams::linear_alternate_headroom
 #[must_use]
 pub fn full_reconstruction_boost(params: &GainMapMetadata) -> f32 {
-    let boost = params.linear_alternate_headroom() as f32;
+    let stops = params.alternate_hdr_headroom().to_f64();
+    let boost = (if stops <= 0.0 {
+        1.0
+    } else {
+        2.0_f64.powf(stops)
+    }) as f32;
     if boost > 1.0 { boost } else { 1.0 }
 }
 
 /// Per-channel gain map parameters.
 ///
-/// Re-exported from [`zencodec::GainMapChannel`].
-pub use zencodec::GainMapChannel;
+/// Re-exported from [`zenpixels::GainMapComponent`].
+pub use zenpixels::GainMapComponent as GainMapChannel;
 
 /// Reject gain map metadata whose magnitude would push f32 math to
-/// `±inf` / `NaN` even though every value is `is_finite()` in f64.
-///
-/// This is a strict subset of [`validate_gainmap_metadata`] — it does
-/// NOT inherit zencodec's `min <= max` invariant, which can be
-/// violated by a few ULPs after ISO 21496-1 fraction quantization
-/// without indicating an attack. The decode-side LUT independently
-/// clamps decoded gains to a finite range, so the magnitude bound is
-/// enough on its own to prevent `+inf` / `NaN` in the output buffer.
+/// `±inf` / `NaN`.
 pub fn validate_gainmap_magnitude(metadata: &GainMapMetadata) -> Result<()> {
-    if !metadata.alternate_hdr_headroom.is_finite() || !metadata.base_hdr_headroom.is_finite() {
+    let base_hdr_headroom = metadata.base_hdr_headroom().to_f64();
+    let alternate_hdr_headroom = metadata.alternate_hdr_headroom().to_f64();
+    if !alternate_hdr_headroom.is_finite() || !base_hdr_headroom.is_finite() {
         return Err(at!(Error::InvalidMetadata(
             "hdr headroom must be finite".into()
         )));
     }
-    if metadata.alternate_hdr_headroom.abs() > limits::MAX_HEADROOM_MAGNITUDE
-        || metadata.base_hdr_headroom.abs() > limits::MAX_HEADROOM_MAGNITUDE
+    if alternate_hdr_headroom.abs() > limits::MAX_HEADROOM_MAGNITUDE
+        || base_hdr_headroom.abs() > limits::MAX_HEADROOM_MAGNITUDE
     {
         return Err(at!(Error::InvalidMetadata(alloc::format!(
             "hdr headroom magnitude exceeds {} (log2 domain)",
             limits::MAX_HEADROOM_MAGNITUDE
         ))));
     }
-    for (i, ch) in metadata.channels.iter().enumerate() {
-        if !ch.min.is_finite()
-            || !ch.max.is_finite()
-            || !ch.gamma.is_finite()
-            || !ch.base_offset.is_finite()
-            || !ch.alternate_offset.is_finite()
+    for i in 0..3 {
+        let ch = metadata.channel(i);
+        let min = ch.min_gain_stops().to_f64();
+        let max = ch.max_gain_stops().to_f64();
+        let gamma = ch.gamma().to_f64();
+        let base_offset = ch.base_offset().to_f64();
+        let alternate_offset = ch.alternate_offset().to_f64();
+        if !min.is_finite()
+            || !max.is_finite()
+            || !gamma.is_finite()
+            || !base_offset.is_finite()
+            || !alternate_offset.is_finite()
         {
             return Err(at!(Error::InvalidMetadata(alloc::format!(
                 "channel {i} contains non-finite values"
             ))));
         }
-        if ch.min.abs() > limits::MAX_LOG_GAIN_MAGNITUDE
-            || ch.max.abs() > limits::MAX_LOG_GAIN_MAGNITUDE
+        if min.abs() > limits::MAX_LOG_GAIN_MAGNITUDE || max.abs() > limits::MAX_LOG_GAIN_MAGNITUDE
         {
             return Err(at!(Error::InvalidMetadata(alloc::format!(
                 "channel {} min/max magnitude exceeds {} (log2 domain)",
@@ -504,8 +502,8 @@ pub fn validate_gainmap_magnitude(metadata: &GainMapMetadata) -> Result<()> {
                 limits::MAX_LOG_GAIN_MAGNITUDE
             ))));
         }
-        if ch.base_offset.abs() > limits::MAX_OFFSET_MAGNITUDE
-            || ch.alternate_offset.abs() > limits::MAX_OFFSET_MAGNITUDE
+        if base_offset.abs() > limits::MAX_OFFSET_MAGNITUDE
+            || alternate_offset.abs() > limits::MAX_OFFSET_MAGNITUDE
         {
             return Err(at!(Error::InvalidMetadata(alloc::format!(
                 "channel {} offset magnitude exceeds {} (linear domain)",
@@ -513,7 +511,7 @@ pub fn validate_gainmap_magnitude(metadata: &GainMapMetadata) -> Result<()> {
                 limits::MAX_OFFSET_MAGNITUDE
             ))));
         }
-        if !(limits::MIN_GAMMA..=limits::MAX_GAMMA).contains(&ch.gamma) {
+        if !(limits::MIN_GAMMA..=limits::MAX_GAMMA).contains(&gamma) {
             return Err(at!(Error::InvalidMetadata(alloc::format!(
                 "channel {} gamma must be within [{}, {}]",
                 i,
@@ -526,48 +524,35 @@ pub fn validate_gainmap_magnitude(metadata: &GainMapMetadata) -> Result<()> {
 }
 
 /// Validate gain map metadata with ultrahdr-core's stricter checks.
-///
-/// Delegates to [`zencodec::GainMapParams::validate()`] for `is_finite`
-/// / `min ≤ max` / `gamma > 0`, then additionally rejects:
-///
-/// * `alternate_hdr_headroom < 0` (log2 domain) — base zencodec
-///   validation does not enforce sign.
-/// * `|min|`, `|max|` greater than [`limits::MAX_LOG_GAIN_MAGNITUDE`].
-///   Without this bound a finite f64 like `1e30` casts to `f32 +inf`
-///   inside the LUT and silently propagates `+inf` into the HDR
-///   output (`LinearFloat` / `LinearF16` arms write the raw float;
-///   the `Srgb8` arm clamps but is still wrong).
-/// * `|alternate_hdr_headroom|`, `|base_hdr_headroom|` greater than
-///   [`limits::MAX_HEADROOM_MAGNITUDE`] — same `2^headroom` overflow
-///   risk as `min`/`max`.
-/// * `|base_offset|`, `|alternate_offset|` greater than
-///   [`limits::MAX_OFFSET_MAGNITUDE`] — keeps
-///   `(sdr + offset) / gain - other_offset` finite.
-/// * `gamma` outside `[`[`limits::MIN_GAMMA`]`,` [`limits::MAX_GAMMA`]`]` —
-///   above-spec values either produce a near-step function (`> 100`)
-///   or saturate `powf` (`< 0.01`).
 pub fn validate_gainmap_metadata(metadata: &GainMapMetadata) -> Result<()> {
-    metadata.validate().map_err(|e| {
-        at!(Error::InvalidMetadata(alloc::string::ToString::to_string(
-            &e
-        )))
-    })?;
-    if metadata.alternate_hdr_headroom < 0.0 {
+    if !metadata.is_valid() {
+        return Err(at!(Error::InvalidMetadata(
+            "invalid gain map metadata".into()
+        )));
+    }
+    let base_hdr_headroom = metadata.base_hdr_headroom().to_f64();
+    let alternate_hdr_headroom = metadata.alternate_hdr_headroom().to_f64();
+    if alternate_hdr_headroom < 0.0 {
         return Err(at!(Error::InvalidMetadata(
             "alternate_hdr_headroom must be >= 0.0 (log2 domain)".into(),
         )));
     }
-    if metadata.alternate_hdr_headroom.abs() > limits::MAX_HEADROOM_MAGNITUDE
-        || metadata.base_hdr_headroom.abs() > limits::MAX_HEADROOM_MAGNITUDE
+    if alternate_hdr_headroom.abs() > limits::MAX_HEADROOM_MAGNITUDE
+        || base_hdr_headroom.abs() > limits::MAX_HEADROOM_MAGNITUDE
     {
         return Err(at!(Error::InvalidMetadata(alloc::format!(
             "hdr headroom magnitude exceeds {} (log2 domain)",
             limits::MAX_HEADROOM_MAGNITUDE
         ))));
     }
-    for (i, ch) in metadata.channels.iter().enumerate() {
-        if ch.min.abs() > limits::MAX_LOG_GAIN_MAGNITUDE
-            || ch.max.abs() > limits::MAX_LOG_GAIN_MAGNITUDE
+    for i in 0..3 {
+        let ch = metadata.channel(i);
+        let min = ch.min_gain_stops().to_f64();
+        let max = ch.max_gain_stops().to_f64();
+        let gamma = ch.gamma().to_f64();
+        let base_offset = ch.base_offset().to_f64();
+        let alternate_offset = ch.alternate_offset().to_f64();
+        if min.abs() > limits::MAX_LOG_GAIN_MAGNITUDE || max.abs() > limits::MAX_LOG_GAIN_MAGNITUDE
         {
             return Err(at!(Error::InvalidMetadata(alloc::format!(
                 "channel {} min/max magnitude exceeds {} (log2 domain)",
@@ -575,8 +560,8 @@ pub fn validate_gainmap_metadata(metadata: &GainMapMetadata) -> Result<()> {
                 limits::MAX_LOG_GAIN_MAGNITUDE
             ))));
         }
-        if ch.base_offset.abs() > limits::MAX_OFFSET_MAGNITUDE
-            || ch.alternate_offset.abs() > limits::MAX_OFFSET_MAGNITUDE
+        if base_offset.abs() > limits::MAX_OFFSET_MAGNITUDE
+            || alternate_offset.abs() > limits::MAX_OFFSET_MAGNITUDE
         {
             return Err(at!(Error::InvalidMetadata(alloc::format!(
                 "channel {} offset magnitude exceeds {} (linear domain)",
@@ -584,7 +569,7 @@ pub fn validate_gainmap_metadata(metadata: &GainMapMetadata) -> Result<()> {
                 limits::MAX_OFFSET_MAGNITUDE
             ))));
         }
-        if !(limits::MIN_GAMMA..=limits::MAX_GAMMA).contains(&ch.gamma) {
+        if !(limits::MIN_GAMMA..=limits::MAX_GAMMA).contains(&gamma) {
             return Err(at!(Error::InvalidMetadata(alloc::format!(
                 "channel {} gamma must be within [{}, {}]",
                 i,
@@ -598,20 +583,15 @@ pub fn validate_gainmap_metadata(metadata: &GainMapMetadata) -> Result<()> {
 
 /// Signed fraction for ISO 21496-1 metadata encoding.
 ///
-/// Re-exported from [`zencodec::gainmap::Fraction`]. Use `from_f64_cf()` for
-/// continued-fraction encoding and `to_f64()` for conversion to float.
-pub type Fraction = zencodec::gainmap::Fraction;
+/// Re-exported from [`zenmeta::gainmap::Fraction`].
+pub type Fraction = zenmeta::gainmap::Fraction;
 
 /// Unsigned fraction for ISO 21496-1 metadata encoding.
 ///
-/// Re-exported from [`zencodec::gainmap::UFraction`]. Use `from_f64_cf()` for
-/// continued-fraction encoding and `to_f64()` for conversion to float.
-pub type UnsignedFraction = zencodec::gainmap::UFraction;
+/// Re-exported from [`zenmeta::gainmap::UFraction`].
+pub type UnsignedFraction = zenmeta::gainmap::UFraction;
 
 /// Construct a [`GainMapMetadata`] from per-channel flat arrays.
-///
-/// Convenience constructor that maps `[f64; 3]` fields into the per-channel
-/// [`GainMapChannel`] records that [`GainMapMetadata`] uses internally.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn metadata_from_arrays(
     min: [f64; 3],
@@ -624,19 +604,53 @@ pub(crate) fn metadata_from_arrays(
     use_base_cs: bool,
     backward: bool,
 ) -> GainMapMetadata {
-    let mut m = GainMapMetadata::default();
-    for i in 0..3 {
-        m.channels[i].min = min[i];
-        m.channels[i].max = max[i];
-        m.channels[i].gamma = gamma[i];
-        m.channels[i].base_offset = base_offset[i];
-        m.channels[i].alternate_offset = alt_offset[i];
+    let sf = |v: f64| {
+        let f = zenmeta::gainmap::Fraction::from_f64_cf(v);
+        zenpixels::SignedFraction::try_new(f.numerator, f.denominator)
+            .unwrap_or(zenpixels::SignedFraction::ZERO)
+    };
+    let uf = |v: f64| {
+        let u = zenmeta::gainmap::UFraction::from_f64_cf(v.max(0.0));
+        zenpixels::UnsignedFraction::try_new(u.numerator, u.denominator)
+            .unwrap_or(zenpixels::UnsignedFraction::ZERO)
+    };
+    let comp = |i: usize| {
+        let lo = sf(min[i]);
+        let hi = sf(max[i]);
+        let (lo, hi) = if lo.cmp_rational(hi).is_gt() {
+            (lo, lo)
+        } else {
+            (lo, hi)
+        };
+        let g = uf(gamma[i]);
+        let g = if g.numerator == 0 {
+            zenpixels::UnsignedFraction::ONE
+        } else {
+            g
+        };
+        zenpixels::GainMapComponent::new(lo, hi, g, sf(base_offset[i]), sf(alt_offset[i]))
+            .expect("clamped GainMapComponent is valid")
+    };
+    let c0 = comp(0);
+    let c1 = comp(1);
+    let c2 = comp(2);
+    let channels = if c0 == c1 && c1 == c2 {
+        zenpixels::GainMapChannels::Shared(c0)
+    } else {
+        zenpixels::GainMapChannels::PerChannel([c0, c1, c2])
+    };
+    let space = if use_base_cs {
+        zenpixels::GainMapColorSpace::Base
+    } else {
+        zenpixels::GainMapColorSpace::Alternate
+    };
+    let meta = GainMapMetadata::new(channels, uf(base_hdr_headroom), uf(alt_hdr_headroom), space)
+        .expect("GainMapMetadata::new from valid channels");
+    if backward {
+        meta.with_backward_direction(true).unwrap_or(meta)
+    } else {
+        meta
     }
-    m.base_hdr_headroom = base_hdr_headroom;
-    m.alternate_hdr_headroom = alt_hdr_headroom;
-    m.use_base_color_space = use_base_cs;
-    m.backward_direction = backward;
-    m
 }
 
 /// Reference display luminance values (in nits).
@@ -657,7 +671,6 @@ pub mod luminance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::string::ToString;
 
     /// Helper to construct GainMapMetadata from per-channel arrays.
     #[allow(clippy::too_many_arguments)]
@@ -763,74 +776,54 @@ mod tests {
 
     #[test]
     fn test_gain_map_metadata_validation() {
-        let mut metadata = GainMapMetadata::default();
-        assert!(metadata.validate().is_ok());
+        let metadata = GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
+        assert!(metadata.is_valid());
+        assert!(validate_gainmap_metadata(&metadata).is_ok());
 
-        metadata.channels[0].gamma = f64::NAN;
-        assert!(metadata.validate().is_err());
-
-        metadata.channels[0].gamma = 1.0;
-        metadata.channels[1].max = -1.0;
-        assert!(metadata.validate().is_err());
+        assert!(zenpixels::SignedFraction::from_f32_approx(f32::NAN).is_none());
+        assert!(zenpixels::UnsignedFraction::from_f32_approx(f32::NAN).is_none());
+        assert!(zenpixels::UnsignedFraction::from_f32_approx(f32::INFINITY).is_none());
     }
 
     #[test]
     fn test_validate_rejects_min_gt_max_boost() {
-        let metadata = make_metadata(
-            [5.0; 3],
-            [2.0; 3],
-            [1.0; 3],
-            [1.0 / 64.0; 3],
-            [1.0 / 64.0; 3],
-            0.0,
-            5.0,
-            true,
-            false,
-        );
-        let err = metadata.validate().unwrap_err();
-        let msg = err.to_string();
         assert!(
-            msg.contains("min") || msg.contains("max"),
-            "Error should mention min/max: {msg}"
+            zenpixels::GainMapComponent::new(
+                zenpixels::SignedFraction::from_int(5),
+                zenpixels::SignedFraction::from_int(2),
+                zenpixels::UnsignedFraction::ONE,
+                zenpixels::SignedFraction::ONE_64TH,
+                zenpixels::SignedFraction::ONE_64TH,
+            )
+            .is_none(),
+            "min > max must be rejected at construction"
         );
     }
 
     #[test]
     fn test_validate_rejects_negative_gamma() {
-        let metadata = make_metadata(
-            [0.0; 3],
-            [2.0; 3],
-            [-1.0, 1.0, 1.0],
-            [1.0 / 64.0; 3],
-            [1.0 / 64.0; 3],
-            0.0,
-            2.0,
-            true,
-            false,
+        assert!(
+            zenpixels::UnsignedFraction::from_f32_approx(-1.0).is_none(),
+            "negative gamma must be rejected at construction"
         );
-        let err = metadata.validate().unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("gamma"), "Error should mention gamma: {msg}");
+        assert!(
+            zenpixels::GainMapComponent::new(
+                zenpixels::SignedFraction::ZERO,
+                zenpixels::SignedFraction::from_int(2),
+                zenpixels::UnsignedFraction::ZERO,
+                zenpixels::SignedFraction::ONE_64TH,
+                zenpixels::SignedFraction::ONE_64TH,
+            )
+            .is_none(),
+            "zero gamma must be rejected at construction"
+        );
     }
 
     #[test]
     fn test_validate_rejects_negative_headroom() {
-        let metadata = make_metadata(
-            [0.0; 3],
-            [2.0; 3],
-            [1.0; 3],
-            [1.0 / 64.0; 3],
-            [1.0 / 64.0; 3],
-            0.0,
-            -0.5,
-            true,
-            false,
-        );
-        let err = validate_gainmap_metadata(&metadata).unwrap_err();
-        let msg = err.to_string();
         assert!(
-            msg.contains("alternate_hdr_headroom"),
-            "Error should mention alternate_hdr_headroom: {msg}",
+            zenpixels::UnsignedFraction::from_f32_approx(-0.5).is_none(),
+            "negative alternate_hdr_headroom must be rejected at construction"
         );
     }
 
@@ -847,31 +840,12 @@ mod tests {
             true,
             false,
         );
-        assert!(base.validate().is_ok());
-
-        let mut m = base.clone();
-        m.channels[0].max = f64::NAN;
-        assert!(m.validate().is_err());
-
-        let mut m = base.clone();
-        m.channels[1].min = f64::NAN;
-        assert!(m.validate().is_err());
-
-        let mut m = base.clone();
-        m.channels[2].base_offset = f64::NAN;
-        assert!(m.validate().is_err());
-
-        let mut m = base.clone();
-        m.channels[0].alternate_offset = f64::INFINITY;
-        assert!(m.validate().is_err());
-
-        let mut m = base.clone();
-        m.base_hdr_headroom = f64::NAN;
-        assert!(m.validate().is_err());
-
-        let mut m = base;
-        m.alternate_hdr_headroom = f64::INFINITY;
-        assert!(m.validate().is_err());
+        assert!(base.is_valid());
+        assert!(zenpixels::SignedFraction::from_f32_approx(f32::NAN).is_none());
+        assert!(zenpixels::SignedFraction::from_f32_approx(f32::INFINITY).is_none());
+        assert!(zenpixels::SignedFraction::from_f32_approx(f32::NEG_INFINITY).is_none());
+        assert!(zenpixels::UnsignedFraction::from_f32_approx(f32::NAN).is_none());
+        assert!(zenpixels::UnsignedFraction::from_f32_approx(f32::INFINITY).is_none());
     }
 
     #[test]
@@ -891,11 +865,17 @@ mod tests {
 
     #[test]
     fn test_iso21496_format_identity() {
-        assert_eq!(Iso21496Format::AvifTmap, zencodec::Iso21496Format::AvifTmap);
-        assert_eq!(Iso21496Format::JxlJhgm, zencodec::Iso21496Format::JxlJhgm);
+        assert_eq!(
+            Iso21496Format::AvifTmap,
+            zenmeta::gainmap::Iso21496Format::AvifTmap
+        );
+        assert_eq!(
+            Iso21496Format::JxlJhgm,
+            zenmeta::gainmap::Iso21496Format::JxlJhgm
+        );
         assert_eq!(
             Iso21496Format::JpegApp2BodyWithUrn,
-            zencodec::Iso21496Format::JpegApp2BodyWithUrn
+            zenmeta::gainmap::Iso21496Format::JpegApp2BodyWithUrn
         );
     }
 
@@ -914,15 +894,28 @@ mod tests {
         );
 
         let bytes =
-            zencodec::gainmap::serialize_iso21496_fmt(&original, Iso21496Format::AvifTmap).unwrap();
-        let parsed = zencodec::gainmap::parse_iso21496_fmt(&bytes, Iso21496Format::AvifTmap)
+            zenmeta::gainmap::serialize_iso21496_metadata(&original, Iso21496Format::AvifTmap)
+                .unwrap();
+        let parsed = zenmeta::gainmap::parse_iso21496_metadata(&bytes, Iso21496Format::AvifTmap)
             .expect("ISO parse failed");
 
         for ch in 0..3 {
-            assert!((original.channels[ch].max - parsed.channels[ch].max).abs() < 1e-3);
-            assert!((original.channels[ch].gamma - parsed.channels[ch].gamma).abs() < 1e-4);
+            assert!(
+                (original.channel(ch).max_gain_stops().to_f64()
+                    - parsed.channel(ch).max_gain_stops().to_f64())
+                .abs()
+                    < 1e-3
+            );
+            assert!(
+                (original.channel(ch).gamma().to_f64() - parsed.channel(ch).gamma().to_f64()).abs()
+                    < 1e-4
+            );
         }
-        assert!((original.alternate_hdr_headroom - parsed.alternate_hdr_headroom).abs() < 1e-3);
+        assert!(
+            (original.alternate_hdr_headroom().to_f64() - parsed.alternate_hdr_headroom().to_f64())
+                .abs()
+                < 1e-3
+        );
     }
 
     // Regression: large finite metadata values used to cast `f64 * ln2` to
@@ -930,17 +923,21 @@ mod tests {
     // (security audit 2026-05-06, finding C1).
     #[test]
     fn validate_gainmap_magnitude_rejects_huge_finite_min_max() {
-        let metadata = make_metadata(
-            [1.0e30; 3], // log2 domain — clearly way past 30
-            [1.0e30; 3],
-            [1.0; 3],
-            [0.0; 3],
-            [0.0; 3],
-            0.0,
-            2.0,
-            true,
-            false,
-        );
+        let ch = zenpixels::GainMapComponent::new(
+            zenpixels::SignedFraction::from_int(10_000),
+            zenpixels::SignedFraction::from_int(10_000),
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::SignedFraction::ZERO,
+        )
+        .unwrap();
+        let metadata = GainMapMetadata::new(
+            zenpixels::GainMapChannels::Shared(ch),
+            zenpixels::UnsignedFraction::ZERO,
+            zenpixels::UnsignedFraction::from_uint(2),
+            zenpixels::GainMapColorSpace::Base,
+        )
+        .unwrap();
         let err = validate_gainmap_magnitude(&metadata).unwrap_err();
         let msg = alloc::string::ToString::to_string(&err);
         assert!(
@@ -951,25 +948,38 @@ mod tests {
 
     #[test]
     fn validate_gainmap_magnitude_rejects_huge_headroom() {
-        let metadata = make_metadata(
-            [0.0; 3], [2.0; 3], [1.0; 3], [0.0; 3], [0.0; 3], 0.0,
-            1.0e10, // alt headroom way past 30
-            true, false,
-        );
+        let ch = zenpixels::GainMapComponent::new(
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::SignedFraction::from_int(2),
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::SignedFraction::ZERO,
+        )
+        .unwrap();
+        let metadata = GainMapMetadata::new(
+            zenpixels::GainMapChannels::Shared(ch),
+            zenpixels::UnsignedFraction::ZERO,
+            zenpixels::UnsignedFraction::from_uint(10_000),
+            zenpixels::GainMapColorSpace::Base,
+        )
+        .unwrap();
         assert!(validate_gainmap_magnitude(&metadata).is_err());
     }
 
     #[test]
     fn validate_gainmap_magnitude_rejects_huge_offsets() {
-        let mut metadata = make_metadata(
+        let metadata = make_metadata(
             [0.0; 3], [2.0; 3], [1.0; 3],
             [100.0; 3], // base_offset way past MAX_OFFSET_MAGNITUDE
             [0.0; 3], 0.0, 2.0, true, false,
         );
         assert!(validate_gainmap_magnitude(&metadata).is_err());
 
-        metadata.channels[0].base_offset = 0.0;
-        metadata.channels[0].alternate_offset = 100.0;
+        let metadata = make_metadata(
+            [0.0; 3], [2.0; 3], [1.0; 3], [0.0; 3],
+            [100.0; 3], // alternate_offset way past MAX_OFFSET_MAGNITUDE
+            0.0, 2.0, true, false,
+        );
         assert!(validate_gainmap_magnitude(&metadata).is_err());
     }
 
@@ -1060,22 +1070,49 @@ mod boost_route_tests {
     /// the helper is the f64-exp2 single-rounding side.
     #[test]
     fn canonical_boost_is_single_rounded() {
-        let mut params = GainMapMetadata::default();
-        params.alternate_hdr_headroom = 2.662831178973982_f64;
+        let ch = zenpixels::GainMapComponent::new(
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::SignedFraction::from_int(3),
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ONE_64TH,
+            zenpixels::SignedFraction::ONE_64TH,
+        )
+        .unwrap();
+        let params = GainMapMetadata::new(
+            zenpixels::GainMapChannels::Shared(ch),
+            zenpixels::UnsignedFraction::ZERO,
+            zenpixels::UnsignedFraction::new(
+                2_662_831_179,
+                core::num::NonZeroU32::new(1_000_000_000).unwrap(),
+            ),
+            zenpixels::GainMapColorSpace::Base,
+        )
+        .unwrap();
         let canonical = full_reconstruction_boost(&params);
         assert_eq!(canonical.to_bits(), 0x40ca_a5db);
-        let double_rounded = 2.0f32.powf(params.alternate_hdr_headroom as f32);
+        let double_rounded = 2.0f32.powf(params.alternate_hdr_headroom().to_f32());
         assert_eq!(double_rounded.to_bits(), 0x40ca_a5da);
         assert_ne!(canonical.to_bits(), double_rounded.to_bits());
     }
 
-    /// Negative/zero headroom clamps to 1.0 (never darken below the base).
+    /// Zero alternate headroom clamps to 1.0 (never darken below the base).
     #[test]
     fn boost_clamps_to_one() {
-        let mut params = GainMapMetadata::default();
-        params.alternate_hdr_headroom = -0.5;
-        assert_eq!(full_reconstruction_boost(&params), 1.0);
-        params.alternate_hdr_headroom = 0.0;
+        let ch = zenpixels::GainMapComponent::new(
+            zenpixels::SignedFraction::from_int(-2),
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ONE_64TH,
+            zenpixels::SignedFraction::ONE_64TH,
+        )
+        .unwrap();
+        let params = GainMapMetadata::new(
+            zenpixels::GainMapChannels::Shared(ch),
+            zenpixels::UnsignedFraction::from_uint(2),
+            zenpixels::UnsignedFraction::ZERO,
+            zenpixels::GainMapColorSpace::Base,
+        )
+        .unwrap();
         assert_eq!(full_reconstruction_boost(&params), 1.0);
     }
 }

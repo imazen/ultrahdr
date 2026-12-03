@@ -20,13 +20,14 @@ fn linear_buffer(pixels: &[[f32; 4]], width: u32, height: u32) -> PixelBuffer {
 }
 
 fn constant_curve(stops: f64, alternate_offset: f64) -> GainMapChannel {
-    GainMapChannel {
-        min: stops,
-        max: stops,
-        gamma: 1.0,
-        base_offset: 1.0 / 64.0,
-        alternate_offset,
-    }
+    GainMapChannel::new(
+        zenpixels::SignedFraction::from_f32_approx(stops as f32).unwrap(),
+        zenpixels::SignedFraction::from_f32_approx(stops as f32).unwrap(),
+        zenpixels::UnsignedFraction::ONE,
+        zenpixels::SignedFraction::ONE_64TH,
+        zenpixels::SignedFraction::from_f32_approx(alternate_offset as f32).unwrap(),
+    )
+    .unwrap()
 }
 
 fn assert_bits(actual: &[f32], expected: &[f32]) {
@@ -89,9 +90,13 @@ fn zero_weight_bypasses_offsets_and_preserves_straight_alpha() {
         [0.5, 0.25, 0.125, 1.0],
     ];
     let gm = GainMap::new(4, 1).unwrap();
-    let mut meta = GainMapMetadata::default();
-    meta.alternate_hdr_headroom = 2.0;
-    meta.channels = [constant_curve(2.0, 3.0 / 64.0); 3];
+    let meta = GainMapMetadata::new(
+        zenpixels::GainMapChannels::Shared(constant_curve(2.0, 3.0 / 64.0)),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::from_uint(2),
+        zenpixels::GainMapColorSpace::Base,
+    )
+    .unwrap();
     assert_eq!(calculate_weight(1.0, &meta).to_bits(), 0);
     assert_renderers(&base, &gm, &meta, 1.0, &base);
     // At one stop between zero and two, the constant two-stop curve doubles.
@@ -143,9 +148,13 @@ fn zero_weight_bypasses_offsets_and_preserves_straight_alpha() {
 fn hdr_base_weights_and_reverse_pixels_are_analytic() {
     let base = [[0.5, 0.25, 0.75, 0.5]];
     let gm = GainMap::new(1, 1).unwrap();
-    let mut meta = GainMapMetadata::default();
-    meta.base_hdr_headroom = 3.0;
-    meta.channels = [constant_curve(3.0, 3.0 / 64.0); 3];
+    let meta = GainMapMetadata::new(
+        zenpixels::GainMapChannels::Shared(constant_curve(3.0, 3.0 / 64.0)),
+        zenpixels::UnsignedFraction::from_uint(3),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::GainMapColorSpace::Base,
+    )
+    .unwrap();
     assert_eq!(calculate_weight(1.0, &meta), -1.0);
     assert_eq!(calculate_weight(2.0, &meta), -2.0 / 3.0);
     assert_eq!(calculate_weight(8.0, &meta), 0.0);
@@ -158,8 +167,16 @@ fn hdr_base_weights_and_reverse_pixels_are_analytic() {
         0.5,
     ]];
     assert_renderers(&base, &gm, &meta, 1.0, &expected);
-    meta.alternate_hdr_headroom = 3.0;
-    assert_renderers(&base, &gm, &meta, 2.0, &base);
+    assert!(
+        GainMapMetadata::new(
+            zenpixels::GainMapChannels::Shared(constant_curve(3.0, 3.0 / 64.0)),
+            zenpixels::UnsignedFraction::from_uint(3),
+            zenpixels::UnsignedFraction::from_uint(3),
+            zenpixels::GainMapColorSpace::Base,
+        )
+        .is_none(),
+        "equal base and alternate headroom is rejected by GainMapMetadata::new"
+    );
 }
 
 #[test]
@@ -178,18 +195,30 @@ fn jpeg_iso_numeric_record_arity_and_gain_sample_arity_are_independent() {
         };
         assert_eq!(gm.data.len(), usize::from(channels));
         for records in [1, 3] {
-            let mut meta = GainMapMetadata::default();
-            meta.alternate_hdr_headroom = 2.0;
             let curve = |stops| constant_curve(stops, 1.0 / 64.0);
-            meta.channels = if records == 1 {
-                [curve(-1.0); 3]
+            let channels = if records == 1 {
+                zenpixels::GainMapChannels::Shared(curve(-1.0))
             } else {
-                [curve(-1.0), curve(1.0), curve(2.0)]
+                zenpixels::GainMapChannels::PerChannel([curve(-1.0), curve(1.0), curve(2.0)])
             };
+            let meta = GainMapMetadata::new(
+                channels,
+                zenpixels::UnsignedFraction::ZERO,
+                zenpixels::UnsignedFraction::from_uint(2),
+                zenpixels::GainMapColorSpace::Base,
+            )
+            .unwrap();
             let format = ultrahdr_core::Iso21496Format::JpegApp2BodyWithUrn;
             let wire = ultrahdr_core::serialize_iso21496_fmt(&meta, format).unwrap();
             let parsed = ultrahdr_core::parse_iso21496_fmt(&wire, format).unwrap();
-            assert_eq!(parsed.iso_channel_count(), Some(records));
+            assert_eq!(
+                if matches!(parsed.channels(), zenpixels::GainMapChannels::Shared(_)) {
+                    1
+                } else {
+                    3
+                },
+                records
+            );
             let expected = if records == 1 {
                 [0.1171875, 0.2421875, 0.3671875, 0.5]
             } else {
@@ -215,15 +244,21 @@ fn odd_center_uses_shepard_lattice_and_ignores_stride_padding() {
         channels: 1,
         data: vec![0, 85, 170, 255],
     };
-    let mut meta = GainMapMetadata::default();
-    meta.alternate_hdr_headroom = 3.0;
-    meta.channels = [GainMapChannel {
-        min: 0.0,
-        max: 3.0,
-        gamma: 1.0,
-        base_offset: 0.0,
-        alternate_offset: 0.0,
-    }; 3];
+    let ch = GainMapChannel::new(
+        zenpixels::SignedFraction::ZERO,
+        zenpixels::SignedFraction::from_int(3),
+        zenpixels::UnsignedFraction::ONE,
+        zenpixels::SignedFraction::ZERO,
+        zenpixels::SignedFraction::ZERO,
+    )
+    .unwrap();
+    let meta = GainMapMetadata::new(
+        zenpixels::GainMapChannels::Shared(ch),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::from_uint(3),
+        zenpixels::GainMapColorSpace::Base,
+    )
+    .unwrap();
     let fmt = HdrOutputFormat::LinearFloat;
     let tight = apply_gainmap(
         &linear_buffer(&active, 3, 3),
@@ -314,7 +349,10 @@ fn exact_iso_headrooms_survive_equal_f64_projection() {
     }
     let format = ultrahdr_core::Iso21496Format::JxlJhgm;
     let metadata = ultrahdr_core::parse_iso21496_fmt(&wire, format).unwrap();
-    assert_eq!(metadata.base_hdr_headroom, metadata.alternate_hdr_headroom);
+    assert_eq!(
+        metadata.base_hdr_headroom().to_f64(),
+        metadata.alternate_hdr_headroom().to_f64()
+    );
     assert_eq!(
         ultrahdr_core::serialize_iso21496_fmt(&metadata, format).unwrap(),
         wire

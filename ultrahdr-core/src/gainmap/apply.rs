@@ -58,11 +58,12 @@ impl GainMapLut {
         let mut table = Box::new([0.0f32; 256 * 3]);
 
         for channel in 0..3 {
-            let gamma = metadata.channels[channel].gamma as f32;
+            let ch = metadata.channel(channel);
+            let gamma = ch.gamma().to_f64() as f32;
             // Convert log2 domain to natural log for exp() math
             let ln2 = core::f64::consts::LN_2;
-            let log_min = (metadata.channels[channel].min * ln2) as f32;
-            let log_max = (metadata.channels[channel].max * ln2) as f32;
+            let log_min = (ch.min_gain_stops().to_f64() * ln2) as f32;
+            let log_max = (ch.max_gain_stops().to_f64() * ln2) as f32;
             let log_range = log_max - log_min;
 
             for i in 0..256 {
@@ -244,14 +245,14 @@ pub fn apply_gainmap_slice(
 
     // Pre-broadcast metadata offsets into `[f32; 3]` arrays once per image.
     let base_offset = [
-        metadata.channels[0].base_offset as f32,
-        metadata.channels[1].base_offset as f32,
-        metadata.channels[2].base_offset as f32,
+        metadata.channel(0).base_offset().to_f32(),
+        metadata.channel(1).base_offset().to_f32(),
+        metadata.channel(2).base_offset().to_f32(),
     ];
     let alternate_offset = [
-        metadata.channels[0].alternate_offset as f32,
-        metadata.channels[1].alternate_offset as f32,
-        metadata.channels[2].alternate_offset as f32,
+        metadata.channel(0).alternate_offset().to_f32(),
+        metadata.channel(1).alternate_offset().to_f32(),
+        metadata.channel(2).alternate_offset().to_f32(),
     ];
 
     let out_stride = output.stride_bytes();
@@ -313,7 +314,7 @@ pub fn apply_gainmap_slice(
         let format = output
             .format()
             .clone()
-            .with_white(zenpixels::DiffuseWhite::BT2408);
+            .with_diffuse_white(zenpixels::DiffuseWhite::BT2408);
         output
             .relabel_format(format)
             .map_err(|e| at!(Error::from(e)))
@@ -418,25 +419,17 @@ fn write_hdr_row(
 /// HDR base. Equal headrooms have no interpolation interval and keep the base.
 pub fn calculate_weight(display_boost: f32, metadata: &GainMapMetadata) -> f32 {
     let display = f64::from(display_boost.max(1.0).log2());
-    if metadata.iso_channel_count().is_some()
-        && let Ok(exact) = metadata.exact_metadata()
-    {
-        let base = exact.base_hdr_headroom();
-        let alt = exact.alternate_hdr_headroom();
-        let span = i128::from(alt.numerator) * i128::from(base.denominator.get())
-            - i128::from(base.numerator) * i128::from(alt.denominator.get());
-        // One rounding keeps the sub-integer distance when display * denominator
-        // is far larger than the gap between the two headrooms.
-        let distance = display.mul_add(
-            f64::from(base.denominator.get()),
-            -f64::from(base.numerator),
-        ) * f64::from(alt.denominator.get());
-        return signed_weight(distance, span as f64);
-    }
-
-    let base = metadata.base_hdr_headroom.max(0.0);
-    let alt = metadata.alternate_hdr_headroom.max(0.0);
-    signed_weight(display - base, alt - base)
+    let base = metadata.base_hdr_headroom();
+    let alt = metadata.alternate_hdr_headroom();
+    let span = i128::from(alt.numerator) * i128::from(base.denominator.get())
+        - i128::from(base.numerator) * i128::from(alt.denominator.get());
+    // One rounding keeps the sub-integer distance when display * denominator
+    // is far larger than the gap between the two headrooms.
+    let distance = display.mul_add(
+        f64::from(base.denominator.get()),
+        -f64::from(base.numerator),
+    ) * f64::from(alt.denominator.get());
+    signed_weight(distance, span as f64)
 }
 
 fn signed_weight(distance: f64, span: f64) -> f32 {
@@ -622,9 +615,9 @@ fn fill_shepards(weights: &mut [f32], sx: u32, sy: u32, inc_r: u32, inc_b: u32) 
 /// non-integer (so the precomputed LUT can't be used). Weights are
 /// computed once and reused across channels by callers.
 #[inline(always)]
-fn shepards_weights(fx: f32, fy: f32) -> [f32; 4] {
-    let dx_r = 1.0 - fx;
-    let dy_b = 1.0 - fy;
+fn shepards_weights(fx: f32, fy: f32, no_right: bool, no_bottom: bool) -> [f32; 4] {
+    let dx_r = if no_right { fx } else { 1.0 - fx };
+    let dy_b = if no_bottom { fy } else { 1.0 - fy };
     let d_tl = (fx * fx + fy * fy).sqrt();
     if d_tl == 0.0 {
         return [1.0, 0.0, 0.0, 0.0];
@@ -767,6 +760,7 @@ fn sample_row_lut_float(
     let gm_y_floor = gm_y.floor();
     let y0 = (gm_y_floor as u32).min(gh - 1);
     let y1 = (y0 + 1).min(gh - 1);
+    let no_bottom = y0 == y1;
     let fy = gm_y - gm_y_floor;
     let row0_off = (y0 * gw) as usize;
     let row1_off = (y1 * gw) as usize;
@@ -778,7 +772,7 @@ fn sample_row_lut_float(
             let x0 = (gm_x_floor as u32).min(gw - 1);
             let x1 = (x0 + 1).min(gw - 1);
             let fx = gm_x - gm_x_floor;
-            let w = shepards_weights(fx, fy);
+            let w = shepards_weights(fx, fy, x0 == x1, no_bottom);
 
             let tl = lut.lookup_luminance(gainmap.data[row0_off + x0 as usize]);
             let bl = lut.lookup_luminance(gainmap.data[row1_off + x0 as usize]);
@@ -793,7 +787,7 @@ fn sample_row_lut_float(
             let x0 = (gm_x_floor as u32).min(gw - 1);
             let x1 = (x0 + 1).min(gw - 1);
             let fx = gm_x - gm_x_floor;
-            let w = shepards_weights(fx, fy);
+            let w = shepards_weights(fx, fy, x0 == x1, no_bottom);
 
             let tl = (row0_off + x0 as usize) * 3;
             let bl = (row1_off + x0 as usize) * 3;
@@ -819,14 +813,14 @@ mod tests {
     /// Single-pixel convenience wrapper over `apply_gain_row_presampled` for tests.
     fn apply_gain_one(metadata: &GainMapMetadata, sdr: [f32; 3], gain: [f32; 3]) -> [f32; 3] {
         let base = [
-            metadata.channels[0].base_offset as f32,
-            metadata.channels[1].base_offset as f32,
-            metadata.channels[2].base_offset as f32,
+            metadata.channel(0).base_offset().to_f32(),
+            metadata.channel(1).base_offset().to_f32(),
+            metadata.channel(2).base_offset().to_f32(),
         ];
         let alt = [
-            metadata.channels[0].alternate_offset as f32,
-            metadata.channels[1].alternate_offset as f32,
-            metadata.channels[2].alternate_offset as f32,
+            metadata.channel(0).alternate_offset().to_f32(),
+            metadata.channel(1).alternate_offset().to_f32(),
+            metadata.channel(2).alternate_offset().to_f32(),
         ];
         let sdr_row = [sdr];
         let gains_row = [gain];
@@ -844,9 +838,7 @@ mod tests {
 
     #[test]
     fn test_calculate_weight() {
-        let mut metadata = GainMapMetadata::default();
-        metadata.base_hdr_headroom = 0.0;
-        metadata.alternate_hdr_headroom = 2.0;
+        let metadata = GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
 
         // No boost
         let w = calculate_weight(1.0, &metadata);
@@ -863,10 +855,7 @@ mod tests {
 
     #[test]
     fn test_gain_map_lut() {
-        let mut metadata = GainMapMetadata::default();
-        for ch in &mut metadata.channels {
-            ch.max = 2.0;
-        }
+        let metadata = GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
 
         let lut = GainMapLut::new(&metadata, 1.0);
 
@@ -972,7 +961,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            linear.format().color().white(),
+            linear.format().color().diffuse_white(),
             Some(zenpixels::hdr::DiffuseWhite::BT2408),
             "linear reconstruction must carry the 203-nit anchor"
         );
@@ -987,7 +976,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            srgb.format().color().white(),
+            srgb.format().color().diffuse_white(),
             None,
             "the gamma-encoded SDR path is not relative-linear; no anchor"
         );
@@ -1370,7 +1359,7 @@ mod tests {
             &sdr,
             &gainmap,
             &metadata,
-            2.0f32.powf(metadata.alternate_hdr_headroom as f32), // linear display boost
+            2.0f32.powf(metadata.alternate_hdr_headroom().to_f32()), // linear display boost
             HdrOutputFormat::LinearFloat,
             enough::Unstoppable,
         )
@@ -1432,7 +1421,7 @@ mod tests {
         // At weight=1.0:
         // Byte 0 → normalized=0.0 → gain = 2^gain_map_min = 2^0 = 1.0
         let gain_0 = lut.lookup(0, 0);
-        let expected_min = 2.0f32.powf(metadata.channels[0].min as f32);
+        let expected_min = 2.0f32.powf(metadata.channel(0).min_gain_stops().to_f32());
         assert!(
             (gain_0 - expected_min).abs() < 0.01,
             "byte 0 should give 2^gain_map_min={}, got {}",
@@ -1442,7 +1431,7 @@ mod tests {
 
         // Byte 255 → normalized=1.0 → gain = 2^gain_map_max = 2^2 = 4.0
         let gain_255 = lut.lookup(255, 0);
-        let expected_max = 2.0f32.powf(metadata.channels[0].max as f32);
+        let expected_max = 2.0f32.powf(metadata.channel(0).max_gain_stops().to_f32());
         assert!(
             (gain_255 - expected_max).abs() < 0.1,
             "byte 255 should give 2^gain_map_max={}, got {}",
@@ -1539,7 +1528,7 @@ mod tests {
         )
         .unwrap();
         let gainmap = GainMap::new(2, 2).unwrap();
-        let metadata = GainMapMetadata::default();
+        let metadata = GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
 
         // Should return Stopped error due to cancellation
         let err = apply_gainmap(
@@ -1590,7 +1579,7 @@ mod tests {
         // of the underlying gain values.
         for &fx in &[0.1f32, 0.25, 0.5, 0.75, 0.9] {
             for &fy in &[0.1f32, 0.25, 0.5, 0.75, 0.9] {
-                let w = shepards_weights(fx, fy);
+                let w = shepards_weights(fx, fy, false, false);
                 let total: f32 = w.iter().sum();
                 assert!(
                     (total - 1.0).abs() < 1e-5,
@@ -1607,7 +1596,7 @@ mod tests {
         // here that's every other pixel), both paths must agree.
         let mut gainmap = GainMap::new(2, 2).unwrap();
         gainmap.data = vec![10, 200, 50, 150];
-        let metadata = GainMapMetadata::default();
+        let metadata = GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
         let lut = GainMapLut::new(&metadata, 1.0);
         let shepards = ShepardsLut::try_new(4, 4, 2, 2).unwrap();
 
@@ -1636,7 +1625,7 @@ mod tests {
         // bit-equality is not guaranteed, but values must agree to 1e-6.
         let mut gainmap = GainMap::new(2, 2).unwrap();
         gainmap.data = vec![10, 200, 50, 150];
-        let metadata = GainMapMetadata::default();
+        let metadata = GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
         let lut = GainMapLut::new(&metadata, 1.0);
         let shepards = ShepardsLut::try_new(8, 8, 2, 2).unwrap();
 
@@ -1707,7 +1696,7 @@ mod tests {
 
         let desc = zenpixels::PixelFormat::RGBA8_SRGB;
         let sdr = PixelBuffer::new(8, 8, desc).unwrap();
-        let metadata = GainMapMetadata::default();
+        let metadata = GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
         let gm = GainMap {
             width: 0,
             height: 8,
@@ -1729,14 +1718,24 @@ mod tests {
     // gain values in the LUT (security audit 2026-05-06, finding C1).
     #[test]
     fn gainmap_lut_clamps_large_metadata_to_finite() {
-        let mut metadata = GainMapMetadata::default();
+        let ch = zenpixels::GainMapComponent::new(
+            zenpixels::SignedFraction::from_int(10_000),
+            zenpixels::SignedFraction::from_int(10_000),
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::SignedFraction::ZERO,
+        )
+        .unwrap();
+        let metadata = GainMapMetadata::new(
+            zenpixels::GainMapChannels::Shared(ch),
+            zenpixels::UnsignedFraction::ZERO,
+            zenpixels::UnsignedFraction::from_uint(2),
+            zenpixels::GainMapColorSpace::Base,
+        )
+        .unwrap();
         // Bypass external validation — simulate a caller that did not
         // run `validate_gainmap_magnitude`. The LUT must still produce
         // finite values via `clamp_gain_finite`.
-        for ch in &mut metadata.channels {
-            ch.min = 1.0e30;
-            ch.max = 1.0e30;
-        }
         let lut = GainMapLut::new(&metadata, 1.0);
         for i in 0..256 {
             for c in 0..3 {
