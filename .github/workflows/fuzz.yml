@@ -32,7 +32,7 @@ jobs:
           - parse_xmp
           - tonemap
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Clone sibling zentone (required by ultrahdr-core default features)
         run: git clone --depth 1 https://github.com/imazen/zentone.git ../zentone
       - name: Clone sibling zenjpeg (path-dep during pre-0.5 cascade coordination)
@@ -74,7 +74,7 @@ jobs:
 
       - name: Upload crashes
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-crashes-${{ matrix.target }}
           path: fuzz/artifacts/
@@ -84,7 +84,7 @@ jobs:
     name: Fuzz regression
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Clone sibling zentone (required by ultrahdr-core default features)
         run: git clone --depth 1 https://github.com/imazen/zentone.git ../zentone
       - name: Clone sibling zenjpeg (path-dep during pre-0.5 cascade coordination)
