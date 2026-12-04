@@ -176,8 +176,9 @@ impl<'a> DecodeJob<'a> for UltraHdrDecodeJob {
             if let Some(primary) = decoder.primary_jpeg()
                 && let Ok(jpeg_info) = zenjpeg::decoder::Decoder::new().read_info(primary)
             {
-                let w = jpeg_info.dimensions.width;
-                let h = jpeg_info.dimensions.height;
+                let dims = jpeg_info.dimensions();
+                let w = dims.width;
+                let h = dims.height;
                 info = ZenImageInfo::new(w, h, ZenImageFormat::Jpeg);
                 if let Some(ref limits) = self.limits {
                     limits.check_dimensions(w, h)?;
@@ -193,10 +194,12 @@ impl<'a> DecodeJob<'a> for UltraHdrDecodeJob {
                 && let Ok(gainmap_jpeg_info) =
                     zenjpeg::decoder::Decoder::new().read_info(gainmap_bytes)
             {
-                let gw = gainmap_jpeg_info.dimensions.width;
-                let gh = gainmap_jpeg_info.dimensions.height;
-                let gm_info = GainMapInfo::new(metadata, gw, gh, gainmap_jpeg_info.num_components)
-                    .with_bit_depth(gainmap_jpeg_info.precision);
+                let gm_dims = gainmap_jpeg_info.dimensions();
+                let gw = gm_dims.width;
+                let gh = gm_dims.height;
+                let gm_info =
+                    GainMapInfo::new(metadata, gw, gh, gainmap_jpeg_info.num_components())
+                        .with_bit_depth(gainmap_jpeg_info.precision());
                 info = info.with_gain_map(GainMapPresence::Available(Box::new(gm_info)));
             }
         } else {
@@ -212,7 +215,8 @@ impl<'a> DecodeJob<'a> for UltraHdrDecodeJob {
         let (w, h) = if let Some(primary) = decoder.primary_jpeg()
             && let Ok(jpeg_info) = zenjpeg::decoder::Decoder::new().read_info(primary)
         {
-            (jpeg_info.dimensions.width, jpeg_info.dimensions.height)
+            let dims = jpeg_info.dimensions();
+            (dims.width, dims.height)
         } else {
             (0, 0)
         };

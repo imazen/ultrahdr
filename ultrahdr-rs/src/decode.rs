@@ -268,7 +268,7 @@ impl<'a> Decoder<'a> {
         let encoded_channels = zenjpeg::decoder::Decoder::new()
             .read_info(gainmap_data)
             .ok()
-            .map(|info| info.num_components);
+            .map(|info| info.num_components());
         let has_iso = zenjpeg::container::marker::iter(gainmap_data)
             .filter(|s| s.kind == zenjpeg::container::marker::MarkerKind::App(2))
             .filter(|s| s.payload.starts_with(ISO_21496_1_URN))
@@ -756,11 +756,8 @@ fn precheck_jpeg_header(
     output_bytes_per_pixel: u64,
 ) -> Result<()> {
     if let Ok(info) = zenjpeg::decoder::Decoder::new().read_info(jpeg_data) {
-        limits.check_output(
-            info.dimensions.width,
-            info.dimensions.height,
-            output_bytes_per_pixel,
-        )?;
+        let dims = info.dimensions();
+        limits.check_output(dims.width, dims.height, output_bytes_per_pixel)?;
     }
     Ok(())
 }
