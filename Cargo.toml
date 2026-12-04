@@ -60,7 +60,7 @@ zenresize = { version = ">=0.3.1, <0.4.0", default-features = false }
 
 # Testing
 proptest = "1.11.0"
-fast-ssim2 = "0.7"
+fast-ssim2 = "0.9"
 criterion = "0.8.2"
 
 [patch.crates-io]
