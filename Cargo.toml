@@ -41,7 +41,7 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 thiserror = "2.0.21"
 
 # Pin the codec while the metadata stack is integrated across repositories.
-zenjpeg = { git = "https://github.com/imazen/zenjpeg", rev = "0a2d8858a4aa4e13e06b9e9e4f512bf86df44388", version = "0.9.0" }
+zenjpeg = { git = "https://github.com/imazen/zenjpeg", rev = "caba0e5907839b46d950c4082840e55904fb4e6d", version = "0.9.0" }
 
 # Color management
 moxcms = ">=0.8.1, <0.10"
