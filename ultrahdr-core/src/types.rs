@@ -8,9 +8,13 @@
 //! The gain map byte buffer is [`GainMap`], kept bespoke because its bytes
 //! are log2-quantized gain, not color samples with a transfer function.
 
-#[cfg(not(feature = "std"))]
-// Some targets expose inherent float methods even without this crate's std feature.
-use num_traits::Float as _;
+// Windows ARM's runtime dependencies expose the inherent f64 method even
+// without this crate's std feature; other no_std targets need the extension.
+#[cfg(all(
+    not(feature = "std"),
+    not(all(target_os = "windows", target_arch = "aarch64"))
+))]
+use num_traits::Float;
 
 use alloc::format;
 use alloc::string::String;
