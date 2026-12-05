@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+zenpixels = { workspace = true }
 ultrahdr-core = { path = "../ultrahdr-core", default-features = false }
 
 [profile.release]

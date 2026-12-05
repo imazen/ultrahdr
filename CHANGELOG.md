@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Migrate the WASI smoke caller to checked gain-map constructors while preserving its three channels and exact values; keep the no-std float extension import warning-free on Windows ARM.
+
 ### QUEUED BREAKING CHANGES
 
 - ultrahdr-core: integrate zenpixels/zenpixels-convert 0.6 with the matching

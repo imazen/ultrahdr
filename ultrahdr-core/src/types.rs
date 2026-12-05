@@ -9,7 +9,8 @@
 //! are log2-quantized gain, not color samples with a transfer function.
 
 #[cfg(not(feature = "std"))]
-use num_traits::Float;
+// Some targets expose inherent float methods even without this crate's std feature.
+use num_traits::Float as _;
 
 use alloc::format;
 use alloc::string::String;

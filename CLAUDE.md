@@ -21,6 +21,8 @@
 
 ## Known Bugs
 
+- The 0.6 migration must include the separate `wasm-bench` caller: core-only checks do not compile its gain-map metadata construction. Preserve its three-channel arity and exact rational values. No-std float extension imports can be unused on targets exposing inherent methods; import the extension anonymously without changing method resolution.
+
 - **Pixel cohort integration (2026-12-05):** the stacked 0.6 integration branch admits zenpixels/convert 0.6 together and pins the matching zencodec/zenmeta and JPEG cohort. Keeping the old 0.5 requirement defeats a consumer's 0.6 patch and exports incompatible buffer/color/gain-map types. Keep standalone fuzz pins aligned; the legacy 0.5 JPEG oracle remains separately owned.
 
 - The zencodec adapter retains `SharedPulse` and polls cancellation through the
