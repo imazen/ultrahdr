@@ -25,14 +25,14 @@ fn test_extracts_metadata() {
     // log2 domain: max >= 0.0 means at least 1× boost (non-negative); real UltraHDR
     // content has positive headroom.
     assert!(
-        meta.channels[0].max > 0.0,
+        meta.channel(0).max_gain_stops().to_f64() > 0.0,
         "Max boost (log2) should be > 0, got {}",
-        meta.channels[0].max
+        meta.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        meta.alternate_hdr_headroom > 0.0,
+        meta.alternate_hdr_headroom().to_f64() > 0.0,
         "HDR headroom (log2) should be > 0, got {}",
-        meta.alternate_hdr_headroom
+        meta.alternate_hdr_headroom().to_f64()
     );
 }
 
@@ -45,7 +45,7 @@ fn test_decode_sdr() {
     assert!(sdr.width() > 0, "Width should be positive");
     assert!(sdr.height() > 0, "Height should be positive");
     assert_eq!(
-        sdr.format().layout,
+        sdr.format().layout(),
         PixelFormat::RGBA8,
         "SDR should be RGBA8"
     );
@@ -116,10 +116,10 @@ fn test_decode_hdr_4x_boost() {
     assert!(hdr.width() > 0);
     assert!(hdr.height() > 0);
     assert_eq!(
-        hdr.format().layout,
+        hdr.format().layout(),
         PixelFormat::RGBAF32,
         "HDR output should be linear float RGBA, got {:?}",
-        hdr.format().layout
+        hdr.format().layout()
     );
 }
 
@@ -193,28 +193,28 @@ fn test_metadata_value_ranges() {
     let metadata = decoder.metadata().unwrap();
 
     // Check all channels
-    for (i, ch) in metadata.channels.iter().enumerate() {
+    for (i, ch) in (0..3).map(|i| metadata.channel(i)).enumerate() {
         assert!(
-            ch.max >= ch.min,
+            ch.max_gain_stops().to_f64() >= ch.min_gain_stops().to_f64(),
             "max_content_boost[{}] should be >= min_content_boost[{}]",
             i,
             i
         );
-        assert!(ch.gamma > 0.0, "gamma[{}] should be positive", i);
+        assert!(ch.gamma().to_f64() > 0.0, "gamma[{}] should be positive", i);
         assert!(
-            ch.base_offset >= 0.0,
+            ch.base_offset().to_f64() >= 0.0,
             "offset_sdr[{}] should be non-negative",
             i
         );
         assert!(
-            ch.alternate_offset >= 0.0,
+            ch.alternate_offset().to_f64() >= 0.0,
             "offset_hdr[{}] should be non-negative",
             i
         );
     }
 
     assert!(
-        metadata.alternate_hdr_headroom >= metadata.base_hdr_headroom,
+        metadata.alternate_hdr_headroom().to_f64() >= metadata.base_hdr_headroom().to_f64(),
         "hdr_capacity_max should be >= hdr_capacity_min"
     );
 }

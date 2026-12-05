@@ -206,9 +206,9 @@ fn test_roundtrip_metadata_survives() {
     let meta = decoder.metadata().unwrap();
     // log2 domain: > 0.0 means some actual boost was recorded.
     assert!(
-        meta.channels[0].max > 0.0,
+        meta.channel(0).max_gain_stops().to_f64() > 0.0,
         "Max boost (log2) should be > 0, got {}",
-        meta.channels[0].max
+        meta.channel(0).max_gain_stops().to_f64()
     );
 }
 

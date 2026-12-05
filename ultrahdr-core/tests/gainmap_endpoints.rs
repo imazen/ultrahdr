@@ -56,11 +56,11 @@ fn assert_renderers(
     .unwrap();
     let actual = output.as_view().row_as::<f32>(0).unwrap();
     assert_bits(actual, expected.as_flattened());
-    let mut row = RowDecoder::new(gm.clone(), meta.clone(), w, 1, boost, PRIMARIES).unwrap();
+    let mut row = RowDecoder::new(gm.clone(), *meta, w, 1, boost, PRIMARIES).unwrap();
     let actual = row.process_rgba_rows(base.as_flattened(), 1).unwrap();
     assert_bits(&actual, expected.as_flattened());
     let mut stream = StreamDecoder::new(
-        meta.clone(),
+        *meta,
         w,
         1,
         gm.width,

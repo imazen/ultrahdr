@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-zenpixels = { version = "0.5.0", default-features = false }
+zenpixels = { version = ">=0.6.0, <0.8.0", default-features = false }
 
 [dependencies.ultrahdr-core]
 path = "../ultrahdr-core"
@@ -21,7 +21,7 @@ path = "../ultrahdr-rs"
 
 [dependencies.zenjpeg]
 git = "https://github.com/imazen/zenjpeg"
-rev = "0a2d8858a4aa4e13e06b9e9e4f512bf86df44388"
+rev = "f05e1440fff1edb5fb6c2ad69cc126a8a9dc7152"
 
 [dependencies.zencodec]
 version = ">=0.2.0, <0.4.0"
@@ -32,13 +32,13 @@ members = ["."]
 
 # Standalone workspace: keep the integration pins in sync with the root.
 [patch.crates-io]
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "15c63d8191fb44dbbdceb780bff405e540d08ab0" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "15c63d8191fb44dbbdceb780bff405e540d08ab0" }
 garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
 linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "2782cc6a2dbd4efaed95b6650f5f04a677be509e" }
 ultrahdr-core = { path = "../ultrahdr-core" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "9a6593c4b84bde62731caa11c2f866ae2f3a2038" }
+zenmeta = { git = "https://github.com/imazen/zencodec", rev = "9a6593c4b84bde62731caa11c2f866ae2f3a2038" }
 
 [profile.release]
 debug = true

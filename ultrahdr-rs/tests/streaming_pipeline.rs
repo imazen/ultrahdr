@@ -233,14 +233,14 @@ fn test_streaming_pipeline_memory_usage() {
     // Verify metadata (log2 domain per ISO 21496-1).
     // Config max_boost = 6.0 linear → log2(6) ≈ 2.585; min_boost = 1.0 → 0.0.
     assert!(
-        metadata.channels[0].max <= 6.0f64.log2() + 1e-6,
+        metadata.channel(0).max_gain_stops().to_f64() <= 6.0f64.log2() + 1e-6,
         "Max boost (log2) should be within configured range, got {}",
-        metadata.channels[0].max
+        metadata.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        metadata.channels[0].min >= 0.0,
+        metadata.channel(0).min_gain_stops().to_f64() >= 0.0,
         "Min boost (log2) should be >= 0, got {}",
-        metadata.channels[0].min
+        metadata.channel(0).min_gain_stops().to_f64()
     );
 
     // Verify gain map dimensions
@@ -255,8 +255,8 @@ fn test_streaming_pipeline_memory_usage() {
          - Min content boost: {:.2}",
         sdr_jpeg.len(),
         gm_jpeg.len(),
-        metadata.channels[0].max,
-        metadata.channels[0].min
+        metadata.channel(0).max_gain_stops().to_f64(),
+        metadata.channel(0).min_gain_stops().to_f64()
     );
 }
 
@@ -324,8 +324,8 @@ fn test_streaming_vs_batch_equivalence() {
 
     // Streaming should produce valid metadata (log2 domain).
     // min_boost=1.0× → 0.0; output should show a non-trivial positive max.
-    assert!(stream_meta.channels[0].min >= 0.0);
-    assert!(stream_meta.channels[0].max > 0.0);
+    assert!(stream_meta.channel(0).min_gain_stops().to_f64() >= 0.0);
+    assert!(stream_meta.channel(0).max_gain_stops().to_f64() > 0.0);
 
     // Streaming should produce non-trivial gain maps (not all zeros)
     let stream_non_zero = stream_gm.data.iter().filter(|&&v| v > 0).count();
@@ -347,7 +347,7 @@ fn test_streaming_vs_batch_equivalence() {
          - Min boost: {:.4}",
         stream_non_zero,
         stream_gm.data.len(),
-        stream_meta.channels[0].max,
-        stream_meta.channels[0].min
+        stream_meta.channel(0).max_gain_stops().to_f64(),
+        stream_meta.channel(0).min_gain_stops().to_f64()
     );
 }

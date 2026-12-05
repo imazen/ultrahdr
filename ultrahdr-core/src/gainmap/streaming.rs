@@ -1681,8 +1681,7 @@ mod tests {
 
         // SDR: 4x4, gainmap: 2x2, 1 channel
         let mut decoder =
-            StreamDecoder::new(metadata.clone(), 4, 4, 2, 2, 1, 4.0, ColorPrimaries::Bt709)
-                .unwrap();
+            StreamDecoder::new(metadata, 4, 4, 2, 2, 1, 4.0, ColorPrimaries::Bt709).unwrap();
 
         assert!(!decoder.is_complete());
         assert_eq!(decoder.sdr_rows_remaining(), 4);
@@ -1728,14 +1727,8 @@ mod tests {
     #[test]
     fn stream_decoder_new_rejects_zero_dims() {
         let metadata = test_metadata();
-        assert!(
-            StreamDecoder::new(metadata.clone(), 0, 4, 2, 2, 1, 4.0, ColorPrimaries::Bt709)
-                .is_err()
-        );
-        assert!(
-            StreamDecoder::new(metadata.clone(), 4, 4, 0, 2, 1, 4.0, ColorPrimaries::Bt709)
-                .is_err()
-        );
+        assert!(StreamDecoder::new(metadata, 0, 4, 2, 2, 1, 4.0, ColorPrimaries::Bt709).is_err());
+        assert!(StreamDecoder::new(metadata, 4, 4, 0, 2, 1, 4.0, ColorPrimaries::Bt709).is_err());
         assert!(StreamDecoder::new(metadata, 4, 4, 2, 2, 5, 4.0, ColorPrimaries::Bt709).is_err());
     }
 

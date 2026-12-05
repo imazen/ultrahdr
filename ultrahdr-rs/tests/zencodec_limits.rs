@@ -171,12 +171,12 @@ fn pulse_cancellation_reaches_existing_decode_checkpoint() {
 }
 
 #[test]
-fn legacy_stop_cancellation_reaches_existing_decode_checkpoint() {
-    // StopToken adapts through `how_far::StopOnly` onto the retained `SharedPulse`.
+fn borrowed_stop_cancellation_reaches_existing_decode_checkpoint() {
+    // Borrowed Stop adapts through `how_far::StopOnly` onto the retained SharedPulse.
     let job = UltraHdrDecoderConfig
         .job()
         .with_pulse(zencodec::SharedPulse::new(
-            zencodec::how_far::StopOnly::new(zencodec::StopToken::new(StopImmediately)),
+            zencodec::how_far::StopOnly::new(&StopImmediately),
         ));
     assert_stopped(job);
 }

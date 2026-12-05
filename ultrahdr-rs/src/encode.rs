@@ -511,7 +511,7 @@ impl Encoder {
                     && gm.height <= expected_height + 1;
 
                 if width_ok && height_ok {
-                    (gm.clone(), meta.clone())
+                    (gm.clone(), *meta)
                 } else {
                     self.compute_new_gainmap(hdr, &sdr, &stop)?
                 }
@@ -735,7 +735,7 @@ mod tests {
         assert!(!encoder.has_existing_gainmap());
 
         let gainmap = GainMap::new(100, 100).unwrap();
-        let metadata = GainMapMetadata::default();
+        let metadata = GainMapMetadata::sdr_to_hdr_stops(1.0).unwrap();
         encoder.set_existing_gainmap(gainmap, metadata);
         assert!(encoder.has_existing_gainmap());
 

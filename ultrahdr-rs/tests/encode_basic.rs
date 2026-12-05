@@ -200,8 +200,16 @@ fn test_encode_target_display_peak() {
     let low_meta = Decoder::new(&low_encoded).unwrap();
     let high_meta = Decoder::new(&high_encoded).unwrap();
 
-    let low_cap = low_meta.metadata().unwrap().alternate_hdr_headroom;
-    let high_cap = high_meta.metadata().unwrap().alternate_hdr_headroom;
+    let low_cap = low_meta
+        .metadata()
+        .unwrap()
+        .alternate_hdr_headroom()
+        .to_f64();
+    let high_cap = high_meta
+        .metadata()
+        .unwrap()
+        .alternate_hdr_headroom()
+        .to_f64();
 
     assert!(
         high_cap > low_cap,
@@ -324,8 +332,14 @@ fn write_test_ultrahdr() {
     let decoder = Decoder::new(&encoded).unwrap();
     assert!(decoder.is_ultrahdr());
     let meta = decoder.metadata().unwrap();
-    eprintln!("channels[0].max: {}", meta.channels[0].max);
-    eprintln!("alternate_hdr_headroom: {}", meta.alternate_hdr_headroom);
+    eprintln!(
+        "channels[0].max: {}",
+        meta.channel(0).max_gain_stops().to_f64()
+    );
+    eprintln!(
+        "alternate_hdr_headroom: {}",
+        meta.alternate_hdr_headroom().to_f64()
+    );
 }
 
 /// Test various image dimensions.

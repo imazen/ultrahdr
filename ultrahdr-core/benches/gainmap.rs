@@ -85,18 +85,21 @@ fn bench_apply_gainmap(c: &mut Criterion) {
         let sdr = create_sdr_image(width, height);
         let gainmap = create_gainmap(width / 4, height / 4);
         // log2 domain: 2× linear max → log2(2) = 1.0.
-        let ch = GainMapChannel {
-            min: 0.0,
-            max: 1.0,
-            gamma: 1.0,
-            base_offset: 1.0 / 64.0,
-            alternate_offset: 1.0 / 64.0,
-        };
-        let mut metadata = GainMapMetadata::default();
-        metadata.channels = [ch; 3];
-        metadata.base_hdr_headroom = 0.0;
-        metadata.alternate_hdr_headroom = 1.0;
-        metadata.use_base_color_space = true;
+        let ch = GainMapChannel::new(
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::SignedFraction::new(1, core::num::NonZeroU32::MIN),
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ONE_64TH,
+            zenpixels::SignedFraction::ONE_64TH,
+        )
+        .unwrap();
+        let metadata = GainMapMetadata::new(
+            zenpixels::GainMapChannels::PerChannel([ch; 3]),
+            zenpixels::UnsignedFraction::ZERO,
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::GainMapColorSpace::Base,
+        )
+        .unwrap();
 
         group.bench_with_input(
             BenchmarkId::new("linear_float", format!("{}x{}", width, height)),

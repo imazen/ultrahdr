@@ -155,13 +155,13 @@ fn probe_metadata_matches_libultrahdr() {
 
     // libultrahdr's probe prints linear-domain boost/capacity. Our metadata
     // is log2; convert with 2^x.
-    let our_max = 2f64.powf(meta.channels[0].max);
-    let our_min = 2f64.powf(meta.channels[0].min);
-    let our_gamma = meta.channels[0].gamma;
-    let our_sdr_offset = meta.channels[0].base_offset;
-    let our_hdr_offset = meta.channels[0].alternate_offset;
-    let our_cap_max = 2f64.powf(meta.alternate_hdr_headroom);
-    let our_cap_min = 2f64.powf(meta.base_hdr_headroom);
+    let our_max = 2f64.powf(meta.channel(0).max_gain_stops().to_f64());
+    let our_min = 2f64.powf(meta.channel(0).min_gain_stops().to_f64());
+    let our_gamma = meta.channel(0).gamma().to_f64();
+    let our_sdr_offset = meta.channel(0).base_offset().to_f64();
+    let our_hdr_offset = meta.channel(0).alternate_offset().to_f64();
+    let our_cap_max = 2f64.powf(meta.alternate_hdr_headroom().to_f64());
+    let our_cap_min = 2f64.powf(meta.base_hdr_headroom().to_f64());
 
     fn close(tag: &str, ours: f64, theirs: f64, tol: f64) {
         let diff = (ours - theirs).abs();
@@ -441,7 +441,7 @@ fn hdr_decode_matches_libultrahdr() {
         let data = std::fs::read(fixture).expect("read");
         let dec = Decoder::new(&data).expect("parse");
         let meta = dec.metadata().expect("metadata present");
-        let boost = 2f32.powf(meta.alternate_hdr_headroom as f32);
+        let boost = 2f32.powf(meta.alternate_hdr_headroom().to_f64() as f32);
         let our_hdr = dec
             .decode_hdr_with_format(boost, ultrahdr_rs::HdrOutputFormat::LinearFloat)
             .expect("our decode_hdr");

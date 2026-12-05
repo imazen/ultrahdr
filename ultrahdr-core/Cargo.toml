@@ -79,7 +79,7 @@ zentone = { version = ">=0.1.0, <0.3.0", default-features = false, features = ["
 zenresize = { workspace = true, optional = true }
 
 # BT.2446 Method A and content-light measurement are opt-in.
-zenpixels-convert = { version = "0.5.0", default-features = false, features = ["bt2446a"], optional = true }
+zenpixels-convert = { version = ">=0.6.0, <0.8.0", default-features = false, features = ["bt2446a"], optional = true }
 
 # Native-only: proptest uses rusty-fork/wait-timeout (no wasm32 support)
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

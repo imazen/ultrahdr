@@ -175,11 +175,11 @@ fn probe_gain_map_metadata_has_valid_values() {
         .info()
         .expect("gain map info should be present");
     // channel max values should be positive (log2 domain of max_content_boost > 1.0)
-    for ch in &gm_info.params.channels {
+    for ch in (0..3).map(|i| gm_info.params.channel(i)) {
         assert!(
-            ch.max > 0.0,
+            ch.max_gain_stops().to_f64() > 0.0,
             "channel max should be positive (log2 of boost > 1.0), got {}",
-            ch.max
+            ch.max_gain_stops().to_f64()
         );
     }
 }
