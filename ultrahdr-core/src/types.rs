@@ -8,10 +8,10 @@
 //! The gain map byte buffer is [`GainMap`], kept bespoke because its bytes
 //! are log2-quantized gain, not color samples with a transfer function.
 
-// Windows ARM's runtime dependencies expose the inherent f64 method even
-// without this crate's std feature; other no_std targets need the extension.
+// Unit tests and Windows ARM expose the inherent f64 method even without
+// this crate's std feature; other no_std builds need the extension.
 #[cfg(all(
-    not(feature = "std"),
+    not(any(feature = "std", test)),
     not(all(target_os = "windows", target_arch = "aarch64"))
 ))]
 use num_traits::Float;
