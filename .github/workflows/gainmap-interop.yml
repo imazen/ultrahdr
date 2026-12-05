@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, feat/zenpixels-0.5]
 
 env:
   CARGO_TERM_COLOR: always
