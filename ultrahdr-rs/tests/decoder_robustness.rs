@@ -338,14 +338,14 @@ fn mpf_first_sample_detected_as_ultrahdr() {
     assert!(d.is_ultrahdr(), "is_ultrahdr must detect this layout");
     let meta = d.metadata().expect("hdrgm metadata must parse");
     assert!(
-        (meta.channels[0].max - 2.072094).abs() < 1e-5,
+        (meta.channel(0).max_gain_stops().to_f64() - 2.072094).abs() < 1e-5,
         "gain max should be ~2.072094, got {}",
-        meta.channels[0].max
+        meta.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        (meta.alternate_hdr_headroom - 2.300448).abs() < 1e-5,
+        (meta.alternate_hdr_headroom().to_f64() - 2.300448).abs() < 1e-5,
         "alternate headroom should be ~2.300448, got {}",
-        meta.alternate_hdr_headroom
+        meta.alternate_hdr_headroom().to_f64()
     );
     let gm = d.decode_gainmap().expect("gain map must decode");
     assert!(gm.width > 0 && gm.height > 0);

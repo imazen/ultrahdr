@@ -70,7 +70,7 @@ fn test_wasm_metadata() {
     let decoder = ultrahdr_rs::Decoder::new(TEST_ULTRAHDR).expect("create decoder");
     let metadata = decoder.metadata().expect("get metadata");
     assert!(
-        metadata.alternate_hdr_headroom > 1.0,
+        metadata.alternate_hdr_headroom().to_f64() > 1.0,
         "HDR capacity should be > 1"
     );
 }
@@ -321,7 +321,7 @@ fn test_roundtrip_with_raw_jpeg_passthrough() {
         .gainmap_jpeg()
         .expect("extract gainmap JPEG")
         .to_vec();
-    let metadata = decoder.metadata().expect("get metadata").clone();
+    let metadata = *decoder.metadata().expect("get metadata");
 
     // Decode only SDR (RGB decode works fine in browser WASM)
     let sdr = decoder.decode_sdr().expect("decode SDR");

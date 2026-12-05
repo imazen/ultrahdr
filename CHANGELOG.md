@@ -4,7 +4,12 @@
 
 ### QUEUED BREAKING CHANGES
 
-- Migrate the pixel API to zenpixels 0.5. The existing Ultra HDR type names
+- ultrahdr-core: integrate zenpixels/zenpixels-convert 0.6 with the matching
+  zencodec 0.2 / zenmeta 0.1 cohort. Existing pixel and gain-map aliases now
+  refer to the 0.6 types; downstream users must align their pixel dependency.
+  Gain-map kernels and rational metadata values are unchanged.
+
+- Migrate the pixel API to zenpixels 0.6. The existing Ultra HDR type names
   refer to `PixelBuf`, `PixelView`, `PixelViewMut`, `SampleLayout`,
   `Primaries`, and `Transfer`. Buffer access uses views and image specs,
   HLG carries a mode, and content-light measurement is exposed as

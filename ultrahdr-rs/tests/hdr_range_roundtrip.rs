@@ -29,7 +29,7 @@ const SDR_WHITE_NITS: f32 = 203.0;
 /// `PixelFormat::RGBAF32` buffer.
 fn sample_rgba_f32(buf: &PixelBuffer, x: u32, y: u32) -> [f32; 4] {
     let slice = buf.as_view();
-    assert_eq!(slice.format().layout, PixelFormat::RGBAF32);
+    assert_eq!(slice.format().layout(), PixelFormat::RGBAF32);
     let stride = slice.stride_bytes();
     let bytes = slice.as_strided_bytes();
     let idx = y as usize * stride + x as usize * 16;
@@ -62,7 +62,7 @@ fn decode_full_boost(bytes: &[u8]) -> PixelBuffer {
     let decoder = Decoder::new(bytes).expect("decode Ultra HDR container");
     let metadata = decoder.metadata().expect("gain map metadata present");
     let display_boost = 2.0f32
-        .powf((metadata.alternate_hdr_headroom as f32).max(0.0))
+        .powf((metadata.alternate_hdr_headroom().to_f64() as f32).max(0.0))
         .max(1.0);
     decoder.decode_hdr(display_boost).expect("decode HDR")
 }
@@ -254,8 +254,8 @@ fn encoder_default_grid_is_measured_not_configured() {
         encoder.set_content_fit_grid(content_fit);
         let bytes = encoder.encode().expect("encode");
         let decoder = Decoder::new(&bytes).expect("decode container");
-        let metadata = decoder.metadata().expect("metadata").clone();
-        (metadata.channels[0].max, bytes)
+        let metadata = *decoder.metadata().expect("metadata");
+        (metadata.channel(0).max_gain_stops().to_f64(), bytes)
     };
 
     // Configured grid: top = log2(10000/203) ≈ 5.62 stops.

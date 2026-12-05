@@ -227,8 +227,8 @@ fn test_gainmap_compute_with_zenjpeg_encode() {
     assert!(!gainmap.data.is_empty());
 
     // Verify metadata is sensible
-    assert!(metadata.alternate_hdr_headroom > 1.0);
-    assert!(metadata.channels.iter().any(|ch| ch.max > 1.0));
+    assert!(metadata.alternate_hdr_headroom().to_f64() > 1.0);
+    assert!((0..3).any(|i| metadata.channel(i).max_gain_stops().to_f64() > 1.0));
 
     // Encode gain map with zenjpeg
     let gainmap_jpeg = encode_grayscale(&gainmap.data, gainmap.width, gainmap.height, 75.0);
@@ -265,17 +265,24 @@ fn test_xmp_roundtrip() {
 
     for i in 0..3 {
         assert!(
-            (parsed.channels[i].max - metadata.channels[i].max).abs() < 0.01,
+            (parsed.channel(i).max_gain_stops().to_f64()
+                - metadata.channel(i).max_gain_stops().to_f64())
+            .abs()
+                < 0.01,
             "max_content_boost[{}] mismatch",
             i
         );
         assert!(
-            (parsed.channels[i].min - metadata.channels[i].min).abs() < 0.01,
+            (parsed.channel(i).min_gain_stops().to_f64()
+                - metadata.channel(i).min_gain_stops().to_f64())
+            .abs()
+                < 0.01,
             "min_content_boost[{}] mismatch",
             i
         );
         assert!(
-            (parsed.channels[i].gamma - metadata.channels[i].gamma).abs() < 0.01,
+            (parsed.channel(i).gamma().to_f64() - metadata.channel(i).gamma().to_f64()).abs()
+                < 0.01,
             "gamma[{}] mismatch",
             i
         );
@@ -466,7 +473,7 @@ fn test_ultrahdr_decode() {
     // Verify XMP
     let xmp_str = extras.xmp().expect("should have XMP");
     let parsed_metadata = parse_xmp(xmp_str).expect("parse XMP").params;
-    assert!(parsed_metadata.alternate_hdr_headroom > 1.0);
+    assert!(parsed_metadata.alternate_hdr_headroom().to_f64() > 1.0);
 
     // Verify gainmap
     let gainmap_data = extras.gainmap().expect("should have gainmap");
@@ -688,7 +695,7 @@ fn test_readme_workflow_encode_decode() {
 
     assert!(gainmap_len.is_some(), "XMP should contain gainmap length");
     assert!(
-        parsed_metadata.alternate_hdr_headroom > 1.0,
+        parsed_metadata.alternate_hdr_headroom().to_f64() > 1.0,
         "HDR capacity should be > 1.0"
     );
 
@@ -725,7 +732,7 @@ fn test_readme_workflow_encode_decode() {
     // Verify HDR reconstruction
     assert_eq!(hdr_reconstructed.width(), width);
     assert_eq!(hdr_reconstructed.height(), height);
-    assert_eq!(hdr_reconstructed.format().layout, PixelFormat::RGBAF32);
+    assert_eq!(hdr_reconstructed.format().layout(), PixelFormat::RGBAF32);
 
     // Verify HDR values exceed SDR range (> 1.0)
     let hdr_data = &hdr_reconstructed.as_view().as_strided_bytes();
@@ -909,7 +916,7 @@ fn test_set_existing_gainmap_jpeg() {
     let result_1 = Encoder::new()
         .set_hdr_image(ultrahdr_rs::clone_pixel_buffer(&hdr_image))
         .set_sdr_image(ultrahdr_rs::clone_pixel_buffer(&sdr_image))
-        .set_existing_gainmap_jpeg(gainmap_jpeg.clone(), metadata.clone())
+        .set_existing_gainmap_jpeg(gainmap_jpeg.clone(), metadata)
         .encode()
         .expect("encode with raw JPEG passthrough");
 
@@ -917,7 +924,7 @@ fn test_set_existing_gainmap_jpeg() {
     let result_2 = Encoder::new()
         .set_hdr_image(ultrahdr_rs::clone_pixel_buffer(&hdr_image))
         .set_sdr_image(ultrahdr_rs::clone_pixel_buffer(&sdr_image))
-        .set_existing_gainmap(gainmap.clone(), metadata.clone())
+        .set_existing_gainmap(gainmap.clone(), metadata)
         .encode()
         .expect("encode with GainMap struct");
 
@@ -947,10 +954,11 @@ fn test_set_existing_gainmap_jpeg() {
     let meta_2 = decoder_2.metadata().expect("metadata 2");
 
     assert!(
-        (meta_1.alternate_hdr_headroom - meta_2.alternate_hdr_headroom).abs() < 0.01,
+        (meta_1.alternate_hdr_headroom().to_f64() - meta_2.alternate_hdr_headroom().to_f64()).abs()
+            < 0.01,
         "metadata should match: {} vs {}",
-        meta_1.alternate_hdr_headroom,
-        meta_2.alternate_hdr_headroom
+        meta_1.alternate_hdr_headroom().to_f64(),
+        meta_2.alternate_hdr_headroom().to_f64()
     );
 
     println!("set_existing_gainmap_jpeg test passed");
@@ -976,18 +984,22 @@ fn test_set_existing_gainmap_jpeg_sdr_only() {
     let gm_height = height / 4;
     let gainmap_jpeg = encode_grayscale(&gainmap_data, gm_width, gm_height, 75.0);
 
-    // Create metadata using per-channel struct fields
-    let mut metadata = ultrahdr_rs::GainMapMetadata::default();
-    for ch in &mut metadata.channels {
-        ch.max = 4.0;
-        ch.min = 1.0;
-        ch.gamma = 1.0;
-        ch.base_offset = 1.0 / 64.0;
-        ch.alternate_offset = 1.0 / 64.0;
-    }
-    metadata.base_hdr_headroom = 0.0;
-    metadata.alternate_hdr_headroom = 2.0;
-    metadata.use_base_color_space = true;
+    // Preserve the authored [1, 4] stop curve and 2-stop headroom exactly.
+    let channel = ultrahdr_core::GainMapChannel::new(
+        zenpixels::SignedFraction::from_int(1),
+        zenpixels::SignedFraction::from_int(4),
+        zenpixels::UnsignedFraction::ONE,
+        zenpixels::SignedFraction::ONE_64TH,
+        zenpixels::SignedFraction::ONE_64TH,
+    )
+    .unwrap();
+    let metadata = ultrahdr_rs::GainMapMetadata::new(
+        zenpixels::GainMapChannels::Shared(channel),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::from_uint(2),
+        zenpixels::GainMapColorSpace::Base,
+    )
+    .unwrap();
 
     // Encode compressed SDR JPEG
     let sdr_jpeg = {

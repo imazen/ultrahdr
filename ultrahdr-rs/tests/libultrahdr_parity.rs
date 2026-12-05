@@ -80,16 +80,16 @@ fn decode_pixel_samples() {
             )
         });
         assert!(
-            meta.alternate_hdr_headroom > 0.0,
+            meta.alternate_hdr_headroom().to_f64() > 0.0,
             "{}: alternate_hdr_headroom should be positive log2, got {}",
             path.display(),
-            meta.alternate_hdr_headroom,
+            meta.alternate_hdr_headroom().to_f64(),
         );
         assert!(
-            meta.channels[0].max > 0.0,
+            meta.channel(0).max_gain_stops().to_f64() > 0.0,
             "{}: channels[0].max should be positive log2, got {}",
             path.display(),
-            meta.channels[0].max,
+            meta.channel(0).max_gain_stops().to_f64(),
         );
         let hdr = dec.decode_hdr(4.0).expect("decode HDR");
         assert!(hdr.width() > 0 && hdr.height() > 0);
@@ -156,8 +156,8 @@ fn awesome_gain_maps_variety() {
                 }
                 match dec.metadata() {
                     Some(meta)
-                        if meta.alternate_hdr_headroom.is_finite()
-                            && meta.channels[0].max.is_finite() =>
+                        if meta.alternate_hdr_headroom().to_f64().is_finite()
+                            && meta.channel(0).max_gain_stops().to_f64().is_finite() =>
                     {
                         ok += 1;
                     }
