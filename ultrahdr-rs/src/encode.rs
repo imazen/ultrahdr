@@ -603,13 +603,15 @@ impl Encoder {
         let pixels = sdr.as_view();
         match pixels.format().layout() {
             PixelFormat::RGB8 => {
-                enc.push(
-                    pixels.as_strided().expect("single-slab").0,
-                    pixels.height() as usize,
-                    pixels.as_strided().expect("single-slab").1,
-                    stop,
-                )
-                .map_err(map_jpeg_encode_error)?;
+                for band in pixels.bands() {
+                    enc.push(
+                        band.as_bytes(),
+                        band.height() as usize,
+                        band.stride_bytes(),
+                        &stop,
+                    )
+                    .map_err(map_jpeg_encode_error)?;
+                }
             }
             PixelFormat::RGBA8 => {
                 let row_bytes = sdr.width() as usize * 3;

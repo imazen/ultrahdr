@@ -504,32 +504,30 @@ impl<'a> Decoder<'a> {
             ColorPrimaries::Bt709,
             TransferFunction::Srgb,
         )?;
-        let (hdr_bytes, hdr_stride) = hdr_slice.as_strided().expect("single-slab hdr");
         let mut out_view = out.as_view_mut();
-        let (out_bytes, out_stride) = out_view.as_strided_mut().expect("single-slab out");
 
-        for y in 0..height as usize {
-            let in_row = y * hdr_stride;
-            let out_row = y * out_stride;
+        for y in 0..height {
+            let hdr_row = hdr_slice.row(y);
+            let out_row = out_view.row_mut(y);
             for x in 0..width as usize {
-                let idx = in_row + x * 16;
+                let idx = x * 16;
                 let r = f32::from_ne_bytes([
-                    hdr_bytes[idx],
-                    hdr_bytes[idx + 1],
-                    hdr_bytes[idx + 2],
-                    hdr_bytes[idx + 3],
+                    hdr_row[idx],
+                    hdr_row[idx + 1],
+                    hdr_row[idx + 2],
+                    hdr_row[idx + 3],
                 ]);
                 let g = f32::from_ne_bytes([
-                    hdr_bytes[idx + 4],
-                    hdr_bytes[idx + 5],
-                    hdr_bytes[idx + 6],
-                    hdr_bytes[idx + 7],
+                    hdr_row[idx + 4],
+                    hdr_row[idx + 5],
+                    hdr_row[idx + 6],
+                    hdr_row[idx + 7],
                 ]);
                 let b = f32::from_ne_bytes([
-                    hdr_bytes[idx + 8],
-                    hdr_bytes[idx + 9],
-                    hdr_bytes[idx + 10],
-                    hdr_bytes[idx + 11],
+                    hdr_row[idx + 8],
+                    hdr_row[idx + 9],
+                    hdr_row[idx + 10],
+                    hdr_row[idx + 11],
                 ]);
                 let mapped = curve.map_rgb_bt2020_peak_normalized([
                     r * to_curve,
@@ -539,11 +537,11 @@ impl<'a> Decoder<'a> {
                 let r_srgb = srgb_oetf(mapped[0].clamp(0.0, 1.0));
                 let g_srgb = srgb_oetf(mapped[1].clamp(0.0, 1.0));
                 let b_srgb = srgb_oetf(mapped[2].clamp(0.0, 1.0));
-                let o = out_row + x * 4;
-                out_bytes[o] = (r_srgb * 255.0).round() as u8;
-                out_bytes[o + 1] = (g_srgb * 255.0).round() as u8;
-                out_bytes[o + 2] = (b_srgb * 255.0).round() as u8;
-                out_bytes[o + 3] = 255;
+                let o = x * 4;
+                out_row[o] = (r_srgb * 255.0).round() as u8;
+                out_row[o + 1] = (g_srgb * 255.0).round() as u8;
+                out_row[o + 2] = (b_srgb * 255.0).round() as u8;
+                out_row[o + 3] = 255;
             }
         }
         drop(out_view);

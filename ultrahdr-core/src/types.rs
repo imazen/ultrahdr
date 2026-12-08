@@ -175,17 +175,11 @@ pub fn descriptor_for(
 }
 
 pub(crate) fn pixel_primaries(spec: &zenpixels::PixelFormat) -> ColorPrimaries {
-    match *spec.color() {
-        ColorSpace::Rgb { primaries, .. } => primaries,
-        _ => ColorPrimaries::Bt709,
-    }
+    spec.primaries().unwrap_or(ColorPrimaries::Bt709)
 }
 
 pub(crate) fn pixel_transfer(spec: &zenpixels::PixelFormat) -> TransferFunction {
-    match *spec.color() {
-        ColorSpace::Rgb { transfer, .. } | ColorSpace::Gray { transfer, .. } => transfer,
-        _ => TransferFunction::Unknown,
-    }
+    spec.transfer().unwrap_or(TransferFunction::Unknown)
 }
 
 /// Controls which metadata format(s) to embed in Ultra HDR output.
@@ -282,16 +276,10 @@ pub fn validate_ultrahdr_slice(slice: &PixelSlice<'_>) -> Result<()> {
 
 fn require_supported_spec(spec: &zenpixels::PixelFormat) -> Result<()> {
     require_supported_format(spec.layout())?;
-    match *spec.color() {
-        ColorSpace::Rgb {
-            range: SignalRange::Full,
-            ..
-        }
-        | ColorSpace::Gray {
-            range: SignalRange::Full,
-            ..
-        } => Ok(()),
-        _ => Err(at!(Error::UnsupportedFormat(spec.layout()))),
+    if (spec.is_rgb() || spec.is_gray()) && spec.range() == Some(SignalRange::Full) {
+        Ok(())
+    } else {
+        Err(at!(Error::UnsupportedFormat(spec.layout())))
     }
 }
 

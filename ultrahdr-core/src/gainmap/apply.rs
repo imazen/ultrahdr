@@ -256,7 +256,6 @@ pub fn apply_gainmap_slice(
     ];
 
     let mut out_slice = output.as_view_mut();
-    let (out_data, out_stride) = out_slice.as_strided_mut().expect("single-slab output");
 
     // Process each row, checking for cancellation periodically
     for y in 0..height {
@@ -285,13 +284,7 @@ pub fn apply_gainmap_slice(
         } else {
             &sdr_row
         };
-        write_hdr_row(
-            &mut out_data[y as usize * out_stride..],
-            &sdr,
-            y,
-            rgb,
-            output_format,
-        );
+        write_hdr_row(out_slice.row_mut(y), &sdr, y, rgb, output_format);
     }
 
     drop(out_slice);
@@ -444,44 +437,34 @@ fn signed_weight(distance: f64, span: f64) -> f32 {
 /// Get linear RGB from SDR image.
 fn get_sdr_linear(sdr: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
     let format = sdr.format().layout();
-    let (data_cow, stride) = match sdr.as_strided() {
-        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
-        None => (
-            sdr.to_contiguous_bytes().expect("banded pixel copy"),
-            sdr.row_bytes(),
-        ),
-    };
-    let data = data_cow.as_ref();
+    let row = sdr.row(y);
     match format {
         PixelFormat::RGBA8 | PixelFormat::RGB8 => {
             let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };
-            let idx = (y as usize) * stride + (x as usize) * bpp;
-            let r = data[idx] as f32 / 255.0;
-            let g = data[idx + 1] as f32 / 255.0;
-            let b = data[idx + 2] as f32 / 255.0;
+            let idx = (x as usize) * bpp;
+            let r = row[idx] as f32 / 255.0;
+            let g = row[idx + 1] as f32 / 255.0;
+            let b = row[idx + 2] as f32 / 255.0;
             [srgb_eotf(r), srgb_eotf(g), srgb_eotf(b)]
         }
         PixelFormat::RGBAF32 => {
-            let idx = (y as usize) * stride + (x as usize) * 16;
-            let r = f32::from_ne_bytes([data[idx], data[idx + 1], data[idx + 2], data[idx + 3]]);
-            let g =
-                f32::from_ne_bytes([data[idx + 4], data[idx + 5], data[idx + 6], data[idx + 7]]);
-            let b =
-                f32::from_ne_bytes([data[idx + 8], data[idx + 9], data[idx + 10], data[idx + 11]]);
+            let idx = (x as usize) * 16;
+            let r = f32::from_ne_bytes([row[idx], row[idx + 1], row[idx + 2], row[idx + 3]]);
+            let g = f32::from_ne_bytes([row[idx + 4], row[idx + 5], row[idx + 6], row[idx + 7]]);
+            let b = f32::from_ne_bytes([row[idx + 8], row[idx + 9], row[idx + 10], row[idx + 11]]);
             [r, g, b]
         }
         #[cfg(feature = "f16")]
         PixelFormat::RGBAF16 | PixelFormat::RGBF16 => {
             let bpp = if format == PixelFormat::RGBAF16 { 8 } else { 6 };
-            let idx = (y as usize) * stride + (x as usize) * bpp;
-            let r = half::f16::from_ne_bytes([data[idx], data[idx + 1]]).to_f32();
-            let g = half::f16::from_ne_bytes([data[idx + 2], data[idx + 3]]).to_f32();
-            let b = half::f16::from_ne_bytes([data[idx + 4], data[idx + 5]]).to_f32();
+            let idx = (x as usize) * bpp;
+            let r = half::f16::from_ne_bytes([row[idx], row[idx + 1]]).to_f32();
+            let g = half::f16::from_ne_bytes([row[idx + 2], row[idx + 3]]).to_f32();
+            let b = half::f16::from_ne_bytes([row[idx + 4], row[idx + 5]]).to_f32();
             [r, g, b]
         }
         PixelFormat::GRAY8 => {
-            let idx = (y as usize) * stride + (x as usize);
-            let v = data[idx] as f32 / 255.0;
+            let v = row[x as usize] as f32 / 255.0;
             [v, v, v]
         }
         _ => [0.0, 0.0, 0.0],

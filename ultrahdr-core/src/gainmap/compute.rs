@@ -541,21 +541,14 @@ fn get_linear_rgb(img: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
     let spec = img.format();
     let format = spec.layout();
     let transfer = crate::types::pixel_transfer(spec);
-    let (data_cow, stride) = match img.as_strided() {
-        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
-        None => (
-            img.to_contiguous_bytes().expect("banded pixel copy"),
-            img.row_bytes(),
-        ),
-    };
-    let data = data_cow.as_ref();
+    let row = img.row(y);
     match format {
         PixelFormat::RGBA8 | PixelFormat::RGB8 => {
             let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };
-            let idx = y as usize * stride + x as usize * bpp;
-            let r = data[idx] as f32 / 255.0;
-            let g = data[idx + 1] as f32 / 255.0;
-            let b = data[idx + 2] as f32 / 255.0;
+            let idx = x as usize * bpp;
+            let r = row[idx] as f32 / 255.0;
+            let g = row[idx + 1] as f32 / 255.0;
+            let b = row[idx + 2] as f32 / 255.0;
 
             // Apply EOTF based on transfer function
             match transfer {
@@ -566,26 +559,25 @@ fn get_linear_rgb(img: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
         }
 
         PixelFormat::RGBAF32 => {
-            let idx = y as usize * stride + x as usize * 16;
-            let r = f32::from_ne_bytes(data[idx..idx + 4].try_into().unwrap());
-            let g = f32::from_ne_bytes(data[idx + 4..idx + 8].try_into().unwrap());
-            let b = f32::from_ne_bytes(data[idx + 8..idx + 12].try_into().unwrap());
+            let idx = x as usize * 16;
+            let r = f32::from_ne_bytes(row[idx..idx + 4].try_into().unwrap());
+            let g = f32::from_ne_bytes(row[idx + 4..idx + 8].try_into().unwrap());
+            let b = f32::from_ne_bytes(row[idx + 8..idx + 12].try_into().unwrap());
             apply_transfer_to_linear([r, g, b], transfer)
         }
 
         #[cfg(feature = "f16")]
         PixelFormat::RGBAF16 | PixelFormat::RGBF16 => {
             let bpp = if format == PixelFormat::RGBAF16 { 8 } else { 6 };
-            let idx = y as usize * stride + x as usize * bpp;
-            let r = half::f16::from_ne_bytes([data[idx], data[idx + 1]]).to_f32();
-            let g = half::f16::from_ne_bytes([data[idx + 2], data[idx + 3]]).to_f32();
-            let b = half::f16::from_ne_bytes([data[idx + 4], data[idx + 5]]).to_f32();
+            let idx = x as usize * bpp;
+            let r = half::f16::from_ne_bytes([row[idx], row[idx + 1]]).to_f32();
+            let g = half::f16::from_ne_bytes([row[idx + 2], row[idx + 3]]).to_f32();
+            let b = half::f16::from_ne_bytes([row[idx + 4], row[idx + 5]]).to_f32();
             apply_transfer_to_linear([r, g, b], transfer)
         }
 
         PixelFormat::GRAY8 => {
-            let idx = y as usize * stride + x as usize;
-            let v = data[idx] as f32 / 255.0;
+            let v = row[x as usize] as f32 / 255.0;
             let linear = srgb_eotf(v);
             [linear, linear, linear]
         }
