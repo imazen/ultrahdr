@@ -1727,8 +1727,14 @@ mod tests {
     #[test]
     fn stream_decoder_new_rejects_zero_dims() {
         let metadata = test_metadata();
-        assert!(StreamDecoder::new(metadata, 0, 4, 2, 2, 1, 4.0, ColorPrimaries::Bt709).is_err());
-        assert!(StreamDecoder::new(metadata, 4, 4, 0, 2, 1, 4.0, ColorPrimaries::Bt709).is_err());
+        assert!(
+            StreamDecoder::new(metadata.clone(), 0, 4, 2, 2, 1, 4.0, ColorPrimaries::Bt709)
+                .is_err()
+        );
+        assert!(
+            StreamDecoder::new(metadata.clone(), 4, 4, 0, 2, 1, 4.0, ColorPrimaries::Bt709)
+                .is_err()
+        );
         assert!(StreamDecoder::new(metadata, 4, 4, 2, 2, 5, 4.0, ColorPrimaries::Bt709).is_err());
     }
 

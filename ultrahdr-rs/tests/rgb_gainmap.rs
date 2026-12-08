@@ -246,7 +246,7 @@ fn alternate_space_metadata_requires_iso_only() {
     let map = mint_jpeg(8, 8, PixelLayout::Gray8Srgb, &[127; 64], 8);
     let original = luma_metadata();
     let meta = GainMapMetadata::new(
-        original.channels(),
+        original.channels().clone(),
         original.base_hdr_headroom(),
         original.alternate_hdr_headroom(),
         zenpixels::GainMapColorSpace::Alternate,

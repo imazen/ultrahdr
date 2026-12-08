@@ -1,5 +1,7 @@
 # Changelog
 
+[![commits since latest release](https://img.shields.io/github/commits-since/imazen/ultrahdr/latest?style=flat-square)](https://github.com/imazen/ultrahdr/releases)
+
 ## [Unreleased]
 
 - Migrate the WASI smoke caller to checked gain-map constructors while preserving its three channels and exact values; keep the no-std float extension import warning-free on Windows ARM.

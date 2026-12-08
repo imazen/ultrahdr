@@ -511,7 +511,7 @@ impl Encoder {
                     && gm.height <= expected_height + 1;
 
                 if width_ok && height_ok {
-                    (gm.clone(), *meta)
+                    (gm.clone(), meta.clone())
                 } else {
                     self.compute_new_gainmap(hdr, &sdr, &stop)?
                 }
@@ -604,9 +604,9 @@ impl Encoder {
         match pixels.format().layout() {
             PixelFormat::RGB8 => {
                 enc.push(
-                    pixels.as_strided_bytes(),
+                    pixels.as_strided().expect("single-slab").0,
                     pixels.height() as usize,
-                    pixels.stride_bytes(),
+                    pixels.as_strided().expect("single-slab").1,
                     stop,
                 )
                 .map_err(map_jpeg_encode_error)?;

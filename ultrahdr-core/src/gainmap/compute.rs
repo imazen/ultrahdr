@@ -541,8 +541,14 @@ fn get_linear_rgb(img: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
     let spec = img.format();
     let format = spec.layout();
     let transfer = crate::types::pixel_transfer(spec);
-    let stride = img.stride_bytes();
-    let data = img.as_strided_bytes();
+    let (data_cow, stride) = match img.as_strided() {
+        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
+        None => (
+            img.to_contiguous_bytes().expect("banded pixel copy"),
+            img.row_bytes(),
+        ),
+    };
+    let data = data_cow.as_ref();
     match format {
         PixelFormat::RGBA8 | PixelFormat::RGB8 => {
             let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };
@@ -614,7 +620,7 @@ mod tests {
         .unwrap();
         {
             let mut slice = hdr.as_view_mut();
-            let bytes = slice.as_strided_bytes_mut();
+            let (bytes, _) = slice.as_strided_mut().expect("single-slab test");
             for i in 0..bytes.len() / 4 {
                 bytes[i * 4] = 180;
                 bytes[i * 4 + 1] = 180;
@@ -633,7 +639,7 @@ mod tests {
         .unwrap();
         {
             let mut slice = sdr.as_view_mut();
-            let bytes = slice.as_strided_bytes_mut();
+            let (bytes, _) = slice.as_strided_mut().expect("single-slab test");
             for i in 0..bytes.len() / 4 {
                 bytes[i * 4] = 128;
                 bytes[i * 4 + 1] = 128;

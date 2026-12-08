@@ -442,7 +442,7 @@ impl AdaptiveTonemapper {
             .clamp(0.0, crate::limits::MAX_HEADROOM_MAGNITUDE as f32);
         Self {
             mode: TonemapMode::GainMapInverse(GainMapInverter {
-                metadata: *metadata,
+                metadata: metadata.clone(),
             }),
             max_hdr_observed: 2.0f32.powf(headroom),
             stats: FitStats::default(),
@@ -464,9 +464,8 @@ impl AdaptiveTonemapper {
             ColorPrimaries::Bt709,
             TransferFunction::Srgb,
         )?;
-        let out_stride = output.stride_bytes();
         let mut out_mut = output.as_view_mut();
-        let out_data = out_mut.as_strided_bytes_mut();
+        let (out_data, out_stride) = out_mut.as_strided_mut().expect("single-slab output");
 
         for y in 0..height {
             for x in 0..width {
@@ -511,9 +510,8 @@ impl AdaptiveTonemapper {
             ColorPrimaries::Bt709,
             TransferFunction::Srgb,
         )?;
-        let out_stride = output.stride_bytes();
         let mut out_mut = output.as_view_mut();
-        let out_data = out_mut.as_strided_bytes_mut();
+        let (out_data, out_stride) = out_mut.as_strided_mut().expect("single-slab output");
 
         for y in 0..height {
             for x in 0..width {
@@ -1173,8 +1171,14 @@ fn get_linear_rgb(img: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
     let spec = img.format();
     let format = spec.layout();
     let transfer = crate::types::pixel_transfer(spec);
-    let stride = img.stride_bytes();
-    let data = img.as_strided_bytes();
+    let (data_cow, stride) = match img.as_strided() {
+        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
+        None => (
+            img.to_contiguous_bytes().expect("banded pixel copy"),
+            img.row_bytes(),
+        ),
+    };
+    let data = data_cow.as_ref();
     match format {
         PixelFormat::RGBA8 | PixelFormat::RGB8 => {
             let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };
@@ -1206,8 +1210,14 @@ fn get_sdr_linear(sdr: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
     use crate::PixelFormat;
 
     let format = sdr.format().layout();
-    let stride = sdr.stride_bytes();
-    let data = sdr.as_strided_bytes();
+    let (data_cow, stride) = match sdr.as_strided() {
+        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
+        None => (
+            sdr.to_contiguous_bytes().expect("banded pixel copy"),
+            sdr.row_bytes(),
+        ),
+    };
+    let data = data_cow.as_ref();
     match format {
         PixelFormat::RGBA8 | PixelFormat::RGB8 => {
             let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };

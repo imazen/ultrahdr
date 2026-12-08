@@ -22,9 +22,8 @@ fn create_sdr_image(width: u32, height: u32) -> PixelBuffer {
         TransferFunction::Srgb,
     )
     .unwrap();
-    let stride = img.stride_bytes();
     let mut slice = img.as_view_mut();
-    let data = slice.as_strided_bytes_mut();
+    let (data, stride) = slice.as_strided_mut().unwrap();
     for y in 0..height {
         for x in 0..width {
             let idx = ((y as usize) * stride + (x as usize) * 4).min(data.len() - 4);
@@ -48,9 +47,8 @@ fn create_hdr_image(width: u32, height: u32) -> PixelBuffer {
         TransferFunction::Srgb,
     )
     .unwrap();
-    let stride = img.stride_bytes();
     let mut slice = img.as_view_mut();
-    let data = slice.as_strided_bytes_mut();
+    let (data, stride) = slice.as_strided_mut().unwrap();
     for y in 0..height {
         for x in 0..width {
             let idx = ((y as usize) * stride + (x as usize) * 4).min(data.len() - 4);

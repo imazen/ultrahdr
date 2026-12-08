@@ -56,11 +56,11 @@ fn assert_renderers(
     .unwrap();
     let actual = output.as_view().row_as::<f32>(0).unwrap();
     assert_bits(actual, expected.as_flattened());
-    let mut row = RowDecoder::new(gm.clone(), *meta, w, 1, boost, PRIMARIES).unwrap();
+    let mut row = RowDecoder::new(gm.clone(), meta.clone(), w, 1, boost, PRIMARIES).unwrap();
     let actual = row.process_rgba_rows(base.as_flattened(), 1).unwrap();
     assert_bits(&actual, expected.as_flattened());
     let mut stream = StreamDecoder::new(
-        *meta,
+        meta.clone(),
         w,
         1,
         gm.width,
@@ -270,10 +270,7 @@ fn odd_center_uses_shepard_lattice_and_ignores_stride_padding() {
     )
     .unwrap();
     let view = apply_gainmap_slice(strided, &gm, &meta, 8.0, fmt, Unstoppable).unwrap();
-    assert_eq!(
-        tight.as_view().as_strided_bytes(),
-        view.as_view().as_strided_bytes()
-    );
+    assert_eq!(tight.as_strided().unwrap().0, view.as_strided().unwrap().0);
     // For the center (2/3, 2/3) in gain-map coordinates, the inverse-distance
     // weights are proportional to 1/sqrt(8), 1/sqrt(5), 1/sqrt(5), 1/sqrt(2).
     let weights = [8.0f64, 5.0, 5.0, 2.0].map(|squared| 1.0 / squared.sqrt());

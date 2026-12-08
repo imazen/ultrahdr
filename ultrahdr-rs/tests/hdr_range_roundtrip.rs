@@ -30,8 +30,7 @@ const SDR_WHITE_NITS: f32 = 203.0;
 fn sample_rgba_f32(buf: &PixelBuffer, x: u32, y: u32) -> [f32; 4] {
     let slice = buf.as_view();
     assert_eq!(slice.format().layout(), PixelFormat::RGBAF32);
-    let stride = slice.stride_bytes();
-    let bytes = slice.as_strided_bytes();
+    let (bytes, stride) = slice.as_strided().unwrap();
     let idx = y as usize * stride + x as usize * 16;
     let mut px = [0.0f32; 4];
     for (c, v) in px.iter_mut().enumerate() {
@@ -254,7 +253,7 @@ fn encoder_default_grid_is_measured_not_configured() {
         encoder.set_content_fit_grid(content_fit);
         let bytes = encoder.encode().expect("encode");
         let decoder = Decoder::new(&bytes).expect("decode container");
-        let metadata = *decoder.metadata().expect("metadata");
+        let metadata = decoder.metadata().expect("metadata").clone();
         (metadata.channel(0).max_gain_stops().to_f64(), bytes)
     };
 

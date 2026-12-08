@@ -255,9 +255,8 @@ pub fn apply_gainmap_slice(
         metadata.channel(2).alternate_offset().to_f32(),
     ];
 
-    let out_stride = output.stride_bytes();
     let mut out_slice = output.as_view_mut();
-    let out_data = out_slice.as_strided_bytes_mut();
+    let (out_data, out_stride) = out_slice.as_strided_mut().expect("single-slab output");
 
     // Process each row, checking for cancellation periodically
     for y in 0..height {
@@ -445,8 +444,14 @@ fn signed_weight(distance: f64, span: f64) -> f32 {
 /// Get linear RGB from SDR image.
 fn get_sdr_linear(sdr: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
     let format = sdr.format().layout();
-    let stride = sdr.stride_bytes();
-    let data = sdr.as_strided_bytes();
+    let (data_cow, stride) = match sdr.as_strided() {
+        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
+        None => (
+            sdr.to_contiguous_bytes().expect("banded pixel copy"),
+            sdr.row_bytes(),
+        ),
+    };
+    let data = data_cow.as_ref();
     match format {
         PixelFormat::RGBA8 | PixelFormat::RGB8 => {
             let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };
@@ -885,7 +890,7 @@ mod tests {
         .unwrap();
         {
             let mut slice = sdr.as_view_mut();
-            let bytes = slice.as_strided_bytes_mut();
+            let (bytes, _) = slice.as_strided_mut().expect("single-slab test");
             for i in 0..bytes.len() / 4 {
                 bytes[i * 4] = 128;
                 bytes[i * 4 + 1] = 128;
@@ -1217,7 +1222,7 @@ mod tests {
         assert_eq!(result.width(), 4);
         assert_eq!(result.height(), 4);
         // RgbaF32: 16 bytes per pixel (4 f32 channels)
-        assert_eq!(result.as_view().as_strided_bytes().len(), 4 * 4 * 16);
+        assert_eq!(result.as_strided().unwrap().0.len(), 4 * 4 * 16);
     }
 
     #[cfg(feature = "f16")]
@@ -1250,13 +1255,13 @@ mod tests {
         assert_eq!(f16_out.width(), 4);
         assert_eq!(f16_out.height(), 4);
         // RgbaF16: 8 bytes per pixel (4 f16 channels).
-        assert_eq!(f16_out.as_view().as_strided_bytes().len(), 4 * 4 * 8);
+        assert_eq!(f16_out.as_strided().unwrap().0.len(), 4 * 4 * 8);
 
         // f32 vs f16 must agree within f16 rounding (~1e-3 for values near 1).
         let f32_bytes = f32_out.as_view();
-        let f32_data = f32_bytes.as_strided_bytes();
+        let f32_data = f32_bytes.as_strided().unwrap().0;
         let f16_bytes = f16_out.as_view();
-        let f16_data = f16_bytes.as_strided_bytes();
+        let f16_data = f16_bytes.as_strided().unwrap().0;
         for px in 0..16 {
             let f32_idx = px * 16;
             let f16_idx = px * 8;
@@ -1325,7 +1330,7 @@ mod tests {
         // With boost=1.0, weight=0.0, gain=exp(0)=1.0 for all LUT entries.
         // HDR = (sdr_linear + offset) * 1.0 - offset = sdr_linear
         // So output should be very close to the input SDR values.
-        let result_bytes = result.as_view().as_strided_bytes();
+        let result_bytes = result.as_strided().unwrap().0;
         for i in 0..16 {
             let r = result_bytes[i * 4];
             let g = result_bytes[i * 4 + 1];
@@ -1377,8 +1382,8 @@ mod tests {
         .unwrap();
 
         // Read first pixel from each
-        let max_bytes = result_max.as_view().as_strided_bytes();
-        let sdr_bytes = result_sdr.as_view().as_strided_bytes();
+        let max_bytes = result_max.as_strided().unwrap().0;
+        let sdr_bytes = result_sdr.as_strided().unwrap().0;
         let hdr_r = f32::from_ne_bytes([max_bytes[0], max_bytes[1], max_bytes[2], max_bytes[3]]);
         let sdr_r = f32::from_ne_bytes([sdr_bytes[0], sdr_bytes[1], sdr_bytes[2], sdr_bytes[3]]);
 
@@ -1469,7 +1474,7 @@ mod tests {
         assert_eq!(result.width(), 4);
         assert_eq!(result.height(), 4);
         assert_eq!(result.format().layout(), PixelFormat::RGBAF32);
-        assert_eq!(result.as_view().as_strided_bytes().len(), 4 * 4 * 16);
+        assert_eq!(result.as_strided().unwrap().0.len(), 4 * 4 * 16);
     }
 
     #[test]
@@ -1502,8 +1507,8 @@ mod tests {
 
         // Both should produce identical output since 0.5 is clamped to 1.0
         assert_eq!(
-            result_low.as_view().as_strided_bytes(),
-            result_one.as_view().as_strided_bytes()
+            result_low.as_strided().unwrap().0,
+            result_one.as_strided().unwrap().0
         );
     }
 

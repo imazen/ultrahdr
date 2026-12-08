@@ -652,7 +652,7 @@ pub(crate) fn metadata_from_arrays(
     let meta = GainMapMetadata::new(channels, uf(base_hdr_headroom), uf(alt_hdr_headroom), space)
         .expect("GainMapMetadata::new from valid channels");
     if backward {
-        meta.with_backward_direction(true).unwrap_or(meta)
+        meta.clone().with_backward_direction(true).unwrap_or(meta)
     } else {
         meta
     }

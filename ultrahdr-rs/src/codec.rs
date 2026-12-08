@@ -363,7 +363,7 @@ impl<'a> Decode for UltraHdrDecoder<'a> {
         if let (Some(gm_jpeg), Some(metadata)) = (uhdr.gainmap_jpeg(), uhdr.metadata()) {
             output = output.with_extras(UltraHdrExtras {
                 gainmap_jpeg: gm_jpeg.to_vec(),
-                metadata: *metadata,
+                metadata: metadata.clone(),
             });
         }
 

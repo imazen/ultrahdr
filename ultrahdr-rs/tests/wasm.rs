@@ -37,7 +37,7 @@ fn test_wasm_decode_sdr() {
     assert!(sdr.width() > 0, "width should be positive");
     assert!(sdr.height() > 0, "height should be positive");
     assert!(
-        !sdr.as_view().as_strided_bytes().is_empty(),
+        !sdr.as_strided().unwrap().0.is_empty(),
         "data should not be empty"
     );
 }
@@ -59,7 +59,7 @@ fn test_wasm_decode_hdr() {
     assert!(hdr.width() > 0, "HDR width should be positive");
     assert!(hdr.height() > 0, "HDR height should be positive");
     assert!(
-        !hdr.as_view().as_strided_bytes().is_empty(),
+        !hdr.as_strided().unwrap().0.is_empty(),
         "HDR data should not be empty"
     );
 }

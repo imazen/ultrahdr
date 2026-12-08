@@ -504,11 +504,9 @@ impl<'a> Decoder<'a> {
             ColorPrimaries::Bt709,
             TransferFunction::Srgb,
         )?;
-        let hdr_stride = hdr_slice.stride_bytes();
-        let hdr_bytes = hdr_slice.as_strided_bytes();
-        let out_stride = out.stride_bytes();
+        let (hdr_bytes, hdr_stride) = hdr_slice.as_strided().expect("single-slab hdr");
         let mut out_view = out.as_view_mut();
-        let out_bytes = out_view.as_strided_bytes_mut();
+        let (out_bytes, out_stride) = out_view.as_strided_mut().expect("single-slab out");
 
         for y in 0..height as usize {
             let in_row = y * hdr_stride;

@@ -50,7 +50,7 @@ fn test_decode_sdr() {
         "SDR should be RGBA8"
     );
     assert_eq!(
-        sdr.as_view().as_strided_bytes().len(),
+        sdr.as_strided().unwrap().0.len(),
         (sdr.width() * sdr.height() * 4) as usize,
         "Data size should match dimensions"
     );
