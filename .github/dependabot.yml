@@ -1,0 +1,26 @@
+version: 2
+updates:
+- package-ecosystem: cargo
+  directories:
+  - "/"
+  - "/apidoc"
+  - "/fuzz"
+  schedule:
+    interval: monthly
+  open-pull-requests-limit: 1
+  groups:
+    all-cargo:
+      patterns:
+      - "*"
+- package-ecosystem: github-actions
+  directories:
+  - "/"
+  schedule:
+    interval: monthly
+  open-pull-requests-limit: 1
+  groups:
+    all-github-actions:
+      patterns:
+      - "*"
+  ignore:
+  - dependency-name: dtolnay/rust-toolchain
