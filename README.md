@@ -1,4 +1,107 @@
-# ultrahdr [![CI](https://img.shields.io/github/actions/workflow/status/imazen/ultrahdr/ci.yml?style=flat-square&label=CI)](https://github.com/imazen/ultrahdr/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/ultrahdr-core?style=flat-square)](https://crates.io/crates/ultrahdr-core) [![lib.rs](https://img.shields.io/crates/v/ultrahdr-core?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/ultrahdr-core) [![docs.rs](https://img.shields.io/docsrs/ultrahdr-core?style=flat-square)](https://docs.rs/ultrahdr-core) [![license](https://img.shields.io/crates/l/ultrahdr-core?style=flat-square)](#license) [![MSRV](https://img.shields.io/badge/MSRV-1.92-blue?style=flat-square)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field) [![codecov](https://img.shields.io/codecov/c/github/imazen/ultrahdr?style=flat-square)](https://codecov.io/gh/imazen/ultrahdr)
+# <img src="https://raw.githubusercontent.com/imazen/ultrahdr/main/assets/icon.svg" width="32" height="32" align="absmiddle" alt=""> ultrahdr
+
+<!-- crates.io:skip-start -->
+[![crates.io](https://img.shields.io/crates/v/ultrahdr-core?style=flat-square)](https://crates.io/crates/ultrahdr-core)
+[![docs.rs](https://img.shields.io/docsrs/ultrahdr-core/latest?style=flat-square)](https://docs.rs/ultrahdr-core/latest/ultrahdr_core/)
+[![MSRV](https://img.shields.io/badge/MSRV-1.92-52525b?style=flat-square)](https://github.com/imazen/ultrahdr/blob/main/Cargo.toml)
+[![codecov](https://img.shields.io/codecov/c/github/imazen/ultrahdr/main?style=flat-square)](https://codecov.io/gh/imazen/ultrahdr)
+<!-- crates.io:skip-end -->
+
+<a href="#license--support">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://www.imazen.io/badges/ultrahdr-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://www.imazen.io/badges/ultrahdr-light.svg">
+    <img alt="Imazen Support ultrahdr spec plate" src="https://www.imazen.io/badges/ultrahdr.svg">
+  </picture>
+</a>
+
+> **Support Tier 3 (Best-Effort) — First-Class Gain Maps Now Live in `zenpixels` / `zencodec`.**
+> Gain maps now have first-class, cross-format support across the zen codec ecosystem via [`zenpixels`](https://github.com/imazen/zenpixels) (`GainMapMetadata`, `PixelBuf`), [`zenpixels-convert`](https://github.com/imazen/zenpixels) (`hdr::Bt2446A`, `hdr::SoftCompress`), and [`zencodec`](https://github.com/imazen/zencodec) (`GainMapRender`, `DecodedGainMap`, `EncodeJob::with_gain_map_pixels`). Going forward, `ultrahdr` will transition to a thin wrapper over those shared APIs. For new projects — especially multi-format HDR workflows — use the `zencodec` + `zenpixels` / `zencodecs` APIs below directly.
+
+## Cross-Format Gain Maps via `zencodec` + `zenpixels` (Recommended)
+
+Every gain-map-capable zen codec speaks the exact same ISO 21496-1 [`zenpixels::GainMapMetadata`] + [`zencodec`] trait contract (and [`zencodecs`](https://github.com/imazen/zenpipe) dispatches across them automatically):
+
+| Format | Crate | Container Carrier | Decode / Reconstruct HDR | Extract & Transcode | Encode |
+|---|---|---|---|---|---|
+| **JPEG UltraHDR** | [`zenjpeg`](https://github.com/imazen/zenjpeg) | MPF + ISO 21496-1 APP2 / XMP | Yes | Yes | Yes |
+| **AVIF** | [`zenavif`](https://github.com/imazen/zenavif) | ISO 21496-1 `tmap` derived item | Yes | Yes | Yes |
+| **JPEG XL** | [`zenjxl`](https://github.com/imazen/zenjxl) | `jhgm` gain-map box | Yes | Yes | Yes |
+| **HEIC / HEIF** | [`heic`](https://github.com/imazen/heic) | ISO 21496-1 `tmap` / Apple HDR | Yes | Yes | Decode-only |
+
+### 1. Decode & Reconstruct HDR (JPEG, AVIF, JXL, or HEIC)
+
+The same `zencodec::GainMapRender` call works across `zenjpeg`, `zenavif`, `zenjxl`, `heic`, and unified `zencodecs::DecodeRequest`:
+
+```rust
+use zencodec::decode::{DecodeJob, Decoder, DecoderConfig};
+use zencodec::GainMapRender;
+
+// Works identically with zenjpeg::JpegDecoderConfig, zenavif::AvifDecoderConfig,
+// zenjxl::JxlDecoderConfig, or heic::HeicDecoderConfig:
+fn decode_hdr_any<C: DecoderConfig>(config: &C, encoded: &[u8]) -> Result<zencodec::decode::DecodeOutput, C::Error> {
+    let info = config.probe_header(encoded)?;
+    let render = if info.gain_map.is_present() {
+        // 4.0x linear display headroom (1.0 = SDR, None = full encoded max headroom)
+        GainMapRender::ReconstructHdr { target_headroom: Some(4.0) }
+    } else {
+        GainMapRender::BaseOnly
+    };
+
+    config
+        .job()
+        .with_gain_map_render(render)
+        .decoder(std::borrow::Cow::Borrowed(encoded), &[])?
+        .decode()
+}
+```
+
+Or with automatic format detection via [`zencodecs`](https://github.com/imazen/zenpipe) (handles JPEG, AVIF, JXL, and HEIC in one call):
+
+```rust
+use zencodec::GainMapRender;
+use zencodecs::DecodeRequest;
+
+let output = DecodeRequest::new(encoded_bytes)
+    .with_gain_map_render(GainMapRender::ReconstructHdr { target_headroom: Some(4.0) })
+    .decode()?;
+```
+
+### 2. Extract & Transcode Gain Maps Across Formats (e.g. HEIC/AVIF/JXL → JPEG or JPEG → AVIF/JXL)
+
+Decode with `GainMapRender::Components` to obtain both the SDR base pixels and the normalized `zencodec::gainmap::DecodedGainMap` (`zenpixels::PixelBuf` + `zenpixels::GainMapMetadata`), then hand it to any `zencodec::encode::EncodeJob` via `with_gain_map_pixels` (or `with_gain_map_encoded` for zero-reencode same-format pass-through):
+
+```rust
+use zencodec::decode::{DecodeJob, Decoder, DecoderConfig};
+use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+use zencodec::gainmap::DecodedGainMap;
+use zencodec::GainMapRender;
+
+fn transcode_with_gain_map<D: DecoderConfig, E: EncoderConfig>(
+    dec_cfg: &D,
+    enc_cfg: &E,
+    input: &[u8],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    // 1. Decode SDR base + extract normalized gain map (works from HEIC, AVIF, JXL, or JPEG)
+    let decoded = dec_cfg
+        .job()
+        .with_gain_map_render(GainMapRender::Components)
+        .decoder(std::borrow::Cow::Borrowed(input), &[])?
+        .decode()?;
+
+    // 2. Attach gain map pixels + ISO 21496-1 metadata to target encoder (JPEG, AVIF, or JXL)
+    let mut job = enc_cfg.job();
+    if let Some(gm) = decoded.extras::<DecodedGainMap>().cloned() {
+        job = job.with_gain_map_pixels(gm)?;
+    }
+
+    let out = job.encoder()?.encode(decoded.pixels())?;
+    Ok(out.into_vec())
+}
+```
+
+For HDR-to-SDR tone mapping and gamut compression when building gain maps from scratch, use `zenpixels_convert::hdr::{Bt2446A, SoftCompress, LightLevelHistogram}`.
+
 
 Pure-Rust encoder and decoder for [Ultra HDR](https://developer.android.com/media/platform/hdr-image-format) gain map JPEGs. An Ultra HDR file is a normal SDR JPEG with a second JPEG (the gain map) and a small block of metadata stapled onto it; HDR-capable readers reconstruct an HDR image, everything else sees the SDR base. This workspace ships the gain map math (`ultrahdr-core`) and a JPEG-bundled encoder/decoder (`ultrahdr-rs`) built on [zenjpeg](https://github.com/imazen/zenjpeg).
 
@@ -308,7 +411,10 @@ Bit-exact `applyGain` and `applyGainCore` parity against libultrahdr and libavif
 - [ISO/IEC 21496-1](https://www.iso.org/standard/86775.html) (Gain map metadata for image conversion)
 - [`libultrahdr`](https://github.com/google/libultrahdr) (reference implementation)
 
-## License
+## License & Support
+**Imazen Support:** Tier 3 — Best-Effort / Niche · **API (Semver):** Evolving
+
+Sustainably maintained by [Imazen](https://www.imazen.io). Our business, for the last 15 years, has been entirely focused on providing reliable OSS libraries, tools, and imaging servers to developers. Need our dual-licensed `zen*` codecs or imaging servers in closed-source or SaaS projects? One [All Products Pack](https://www.imazen.io/pricing) commercial-permissive license covers all of them (starting at $1 for qualifying startups/OSS).
 
 Apache-2.0. See [`LICENSE`](https://github.com/imazen/ultrahdr/blob/main/LICENSE).
 
@@ -316,28 +422,20 @@ Apache-2.0. See [`LICENSE`](https://github.com/imazen/ultrahdr/blob/main/LICENSE
 
 Parts of this library were developed with assistance from Claude (Anthropic). The implementation has been tested against reference Ultra HDR images, libultrahdr / libavif goldens, and the libultrahdr `ultrahdr_app` for pixel parity. Not all code has been manually reviewed — please review critical paths before production use.
 
-## Image tech I maintain
+## Part of the Imazen Ecosystem
 
 | | |
 |:--|:--|
-| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · [zengif] · [zenavif] · [zenjxl] · [zenjxl-decoder] · [jxl-encoder] · [zenbitmaps] · [heic] · [zentiff] · [zenpdf] · [zensvg] · [zenjp2] · [zenraw] · **ultrahdr** |
-| Codec internals | [zenrav1e] · [rav1d-safe] · [zenravif] · [zenavif-parse] · [zenavif-serialize] |
-| Compression | [zenflate] · [zenzop] · [zenzstd] |
-| Processing | [zenresize] · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] |
-| Pixels & color | [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] · [zenyuv] |
-| Pipeline & framework | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zentract] |
-| Metrics | [zensim] · [fast-ssim2] · [butteraugli] · [zenmetrics] · [resamplescope-rs] |
-| Pickers & ML | [zenanalyze] · [zenpredict] · [zenpicker] · [zenanalyze-api] |
-| Test corpora | [codec-corpus] · [imazen-26] |
-| Products | [Imageflow] image engine ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) |
+| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · [zengif] · [zenavif] · [zenjxl] · [zenjxl-decoder] · [jxl-encoder] · [zenbitmaps] · [zentiff] · **ultrahdr** |
+| Internals & compression | [rav1d-safe] · [zenavif-parse] · [zenavif-serialize] · [zenav1-svt] · [zenflate] · [zenzstd] · [zenhash] |
+| Processing & color | [zenresize] · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] · [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] · [zenyuv] · [lcms] |
+| Pipeline, metrics & ML | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zensim] · [zensim-regress] · [fast-ssim2] · [butteraugli] · [zenanalyze] · [zenpredict] · [zenpicker] · [zenanalyze-api] · [imazen-26] |
+| Rust foundations | [archmage] · [magetypes] · [magemath] · [enough] · [how-far] · [how-far-really] · [whereat] · [zenbench] · [winarm-cpufeatures] · [cargo-copter] · [cargo-read] |
+| Products & catalog | [Imageflow] ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) · [All 80+ crates & support tiers](https://www.imazen.io/open-source) · [All Products Pack](https://www.imazen.io/pricing) |
 
-<sub>¹ pure-Rust, `#![forbid(unsafe_code)]` codecs, as of 2026</sub>
+<sub>¹ 100% safe, pure-Rust codecs</sub>
 
-### General Rust awesomeness
-
-[zenbench] · [archmage] · [magetypes] · [enough] · [whereat] · [cargo-copter] · [zenutils]
-
-[Open source](https://www.imazen.io/open-source) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
+[Imazen Open Source](https://www.imazen.io/open-source) · [All Products Pack ($1+)](https://www.imazen.io/pricing) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
 
 [zenjpeg]: https://github.com/imazen/zenjpeg
 [zenpng]: https://github.com/imazen/zenpng
@@ -348,20 +446,14 @@ Parts of this library were developed with assistance from Claude (Anthropic). Th
 [zenjxl-decoder]: https://github.com/imazen/zenjxl-decoder
 [jxl-encoder]: https://github.com/imazen/jxl-encoder
 [zenbitmaps]: https://github.com/imazen/zenbitmaps
-[heic]: https://github.com/imazen/heic
 [zentiff]: https://github.com/imazen/zenextras
-[zenpdf]: https://github.com/imazen/zenextras
-[zensvg]: https://github.com/imazen/zenextras
-[zenjp2]: https://github.com/imazen/zenextras
-[zenraw]: https://github.com/imazen/zenraw
-[zenrav1e]: https://github.com/imazen/zenrav1e
 [rav1d-safe]: https://github.com/imazen/rav1d-safe
-[zenravif]: https://github.com/imazen/cavif-rs
 [zenavif-parse]: https://github.com/imazen/zenavif
 [zenavif-serialize]: https://github.com/imazen/zenavif
+[zenav1-svt]: https://github.com/imazen/zenav1-svt
 [zenflate]: https://github.com/imazen/zenflate
-[zenzop]: https://github.com/imazen/zenzop
 [zenzstd]: https://github.com/imazen/zenzstd
+[zenhash]: https://github.com/imazen/zenhash
 [zenresize]: https://github.com/imazen/zenresize
 [zenquant]: https://github.com/imazen/zenquant
 [zenblend]: https://github.com/imazen/zenblend
@@ -373,31 +465,33 @@ Parts of this library were developed with assistance from Claude (Anthropic). Th
 [linear-srgb]: https://github.com/imazen/linear-srgb
 [garb]: https://github.com/imazen/garb
 [zenyuv]: https://github.com/imazen/zenjpeg
+[lcms]: https://github.com/imazen/lcms
 [zenpipe]: https://github.com/imazen/zenpipe
 [zencodec]: https://github.com/imazen/zencodec
 [zencodecs]: https://github.com/imazen/zenpipe
 [zenlayout]: https://github.com/imazen/zenpipe
 [zennode]: https://github.com/imazen/zennode
 [zenwasm]: https://github.com/imazen/zenwasm
-[zentract]: https://github.com/imazen/zentract
 [zensim]: https://github.com/imazen/zensim
+[zensim-regress]: https://github.com/imazen/zensim
 [fast-ssim2]: https://github.com/imazen/fast-ssim2
 [butteraugli]: https://github.com/imazen/butteraugli
-[zenmetrics]: https://github.com/imazen/zenmetrics
-[resamplescope-rs]: https://github.com/imazen/resamplescope-rs
 [zenanalyze]: https://github.com/imazen/zenanalyze
 [zenpredict]: https://github.com/imazen/zenanalyze
 [zenpicker]: https://github.com/imazen/zenanalyze
 [zenanalyze-api]: https://github.com/imazen/zenanalyze
-[codec-corpus]: https://github.com/imazen/codec-corpus
 [imazen-26]: https://github.com/imazen/imazen-26
-[zenbench]: https://github.com/imazen/zenbench
 [archmage]: https://github.com/imazen/archmage
 [magetypes]: https://github.com/imazen/archmage
+[magemath]: https://github.com/imazen/archmage
 [enough]: https://github.com/imazen/enough
+[how-far]: https://github.com/imazen/how-far
+[how-far-really]: https://github.com/imazen/how-far
 [whereat]: https://github.com/lilith/whereat
+[zenbench]: https://github.com/imazen/zenbench
+[winarm-cpufeatures]: https://github.com/imazen/winarm-cpufeatures
 [cargo-copter]: https://github.com/imazen/cargo-copter
-[zenutils]: https://github.com/imazen/zenutils
+[cargo-read]: https://github.com/imazen/cargo-read
 [Imageflow]: https://github.com/imazen/imageflow
 [Imageflow Server]: https://github.com/imazen/imageflow-dotnet-server
 [ImageResizer]: https://github.com/imazen/resizer
