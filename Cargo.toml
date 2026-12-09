@@ -64,13 +64,13 @@ fast-ssim2 = "0.7"
 criterion = "0.8.2"
 
 [patch.crates-io]
-zenresize = { git = "https://github.com/imazen/zenresize", rev = "2186dfeef3d56b49e3ec2f9e686c09def482e935" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "52d4042aa341d08cd59bdefe504f350493092282" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "52d4042aa341d08cd59bdefe504f350493092282" }
+zenresize = { git = "https://github.com/imazen/zenresize", rev = "26103a4e06593f7ec0c3b05485b35fb7c1bd9e83" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "12a0f5bb1a8f924c467194f42a6543da6f5e52dc" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "12a0f5bb1a8f924c467194f42a6543da6f5e52dc" }
 garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
 linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "2782cc6a2dbd4efaed95b6650f5f04a677be509e" }
 ultrahdr-core = { path = "ultrahdr-core" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "0d2cdd1e2f222749215a0435166d3d2ee1125cb1" }
-zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "0d2cdd1e2f222749215a0435166d3d2ee1125cb1" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "0d2cdd1e2f222749215a0435166d3d2ee1125cb1" }
-zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "0d2cdd1e2f222749215a0435166d3d2ee1125cb1" }
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
+zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
+zenmeta = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
+zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }

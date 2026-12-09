@@ -156,20 +156,9 @@ pub fn descriptor_for(
         AlphaMode::None
     };
     let color = if format.order() == ChannelOrder::Gray {
-        ColorSpace::Gray {
-            transfer,
-            range: SignalRange::Full,
-            alpha,
-            diffuse_white: None,
-        }
+        ColorSpace::gray(transfer, SignalRange::Full, alpha, None)
     } else {
-        ColorSpace::Rgb {
-            primaries,
-            transfer,
-            range: SignalRange::Full,
-            alpha,
-            diffuse_white: None,
-        }
+        ColorSpace::rgb(primaries, transfer, SignalRange::Full, alpha, None)
     };
     zenpixels::PixelFormat::new_const(format, color)
 }
