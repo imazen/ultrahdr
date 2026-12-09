@@ -24,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
             if !x.is_finite() || !y.is_finite() {
                 return;
             }
+            #[allow(deprecated)] // Keep fuzzing the exported compatibility curve.
             let _ = ultrahdr_core::color::tonemap::reinhard_extended(x, y.abs().max(0.001));
             let _ = ultrahdr_core::color::tonemap::filmic_narkowicz(x);
             let _ = ultrahdr_core::color::tonemap::bt2390_tonemap(x, y.abs().max(1.0), 100.0);

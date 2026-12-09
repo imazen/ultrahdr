@@ -44,7 +44,7 @@ thiserror = "2.0.21"
 zenjpeg = { git = "https://github.com/imazen/zenjpeg", branch = "feat/0.6-simplified", features = ["ultrahdr"], version = "0.9.0" }
 
 # Color management
-moxcms = ">=0.8.1, <0.10"
+moxcms = "0.9.2"
 
 # Image buffer abstractions
 imgref = "1.12.3"
@@ -54,20 +54,14 @@ rgb = { version = "0.8.53", features = ["as-bytes"] }
 linear-srgb = { version = "0.7.1", default-features = false, features = ["transfer"] }
 
 # Zen ecosystem interop
-zenpixels = { version = "0.6.0", default-features = false }
-zencodec = { version = ">=0.2.0, <0.4.0" }
-zenresize = { version = ">=0.3.1, <0.4.0", default-features = false }
+zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
+zencodec = { version = "0.2.0" }
+zenresize = { version = ">=0.4.0, <0.5.0", default-features = false }
 
 # Testing
 proptest = "1.11.0"
-fast-ssim2 = "0.7"
+fast-ssim2 = "0.9"
 criterion = "0.8.2"
 
 [patch.crates-io]
-zentone = { git = "https://github.com/imazen/zentone", branch = "chore/release-0.2.0" }
-zenresize = { git = "https://github.com/imazen/zenresize", rev = "26103a4e06593f7ec0c3b05485b35fb7c1bd9e83" }
 ultrahdr-core = { path = "ultrahdr-core" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
-zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
-zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }

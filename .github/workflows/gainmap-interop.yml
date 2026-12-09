@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Install system dependencies
         run: |
@@ -66,13 +66,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Clone sibling repos
-        run: |
-          git clone --depth 1 https://github.com/etemesi254/zune-image.git ../zune-image
-          git clone --depth 1 https://github.com/imazen/zenjpeg.git ../zenjpeg
-          git clone --depth 1 https://github.com/imazen/zentone.git ../zentone
-          git clone --depth 1 https://github.com/imazen/zenanalyze.git ../zenanalyze
 
       - name: Strip workspace for standalone core tests
         run: |

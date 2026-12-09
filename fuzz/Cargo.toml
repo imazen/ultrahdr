@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-zenpixels = { version = "0.6.0", default-features = false }
+zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
 
 [dependencies.ultrahdr-core]
 path = "../ultrahdr-core"
@@ -24,7 +24,7 @@ git = "https://github.com/imazen/zenjpeg"
 branch = "feat/0.6-simplified"
 
 [dependencies.zencodec]
-version = ">=0.2.0, <0.4.0"
+version = "0.2.0"
 
 # Prevent this from interfering with workspace resolution
 [workspace]
@@ -32,10 +32,7 @@ members = ["."]
 
 # Standalone workspace: keep the integration pins in sync with the root.
 [patch.crates-io]
-zentone = { git = "https://github.com/imazen/zentone", branch = "chore/release-0.2.0" }
 ultrahdr-core = { path = "../ultrahdr-core" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
 
 [profile.release]
 debug = true

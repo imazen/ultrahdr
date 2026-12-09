@@ -58,7 +58,15 @@ own section below.
 
 ## ultrahdr-core
 
-### [Unreleased]
+## [0.7.0] - 2026-12-09
+
+- Align the public pixel and gain-map types with zenpixels 0.6. Core uses
+  zenpixels-convert 0.6.1, zentone 0.2, zencodec 0.2, zenmeta 0.1, and
+  the optional zenresize 0.4 from crates.io.
+- Keep the legacy gain-map APIs and the declared quantization grid, with
+  shared pixel metadata, tone curves, and ISO and Apple metadata helpers.
+- Preserve cooperative cancellation and typed errors across conversion and
+  metadata operations.
 
 ### Dependency integration
 
@@ -346,6 +354,16 @@ through this section ships together now, including the f16-gating and
 - Split into `ultrahdr-core` (math + metadata, no codec dep) and `ultrahdr` crates (74688c2).
 
 ## ultrahdr-rs
+
+### [0.4.1] - 2026-12-09
+
+- Delegate JPEG container assembly, gain-map JPEG encoding, and XMP parsing
+  to zenjpeg. Expose zenjpeg’s streaming Ultra HDR reader.
+- Preserve zero-bit parity between slab and banded pixel input, along with
+  decoder resource limits and typed cancellation.
+- Use the shared zenpixels 0.6 and zencodec 0.2 types. The workspace keeps
+  its temporary zenjpeg branch dependency until zenjpeg 0.9.0 is published.
+
 
 ### [Unreleased]
 

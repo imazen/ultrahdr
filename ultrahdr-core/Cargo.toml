@@ -69,14 +69,13 @@ zenmeta = { version = "0.1.0", default-features = false, features = ["apple", "g
 # behind the `tonemap` feature (default-on) so decoder-only consumers can
 # build with `--no-default-features --features std` and drop the transitive
 # zentone dependency.
-# Use the 0.2 release branch. The workspace patch gives zenjpeg the same trait identity.
-zentone = { git = "https://github.com/imazen/zentone", branch = "chore/release-0.2.0", version = "0.2.0", default-features = false, features = ["experimental"], optional = true }
+zentone = { version = "0.2.0", default-features = false, features = ["experimental"], optional = true }
 
 # High-quality gain map resampling (optional)
 zenresize = { workspace = true, optional = true }
 
 # Shared gain-map processing and HDR conversion.
-zenpixels-convert = { version = "0.6.0", default-features = false, features = ["gainmap", "hdr-transfers", "bt2446a"] }
+zenpixels-convert = { version = ">=0.6.1, <0.7.0", default-features = false, features = ["gainmap", "hdr-transfers", "bt2446a"] }
 
 # Native-only: proptest uses rusty-fork/wait-timeout (no wasm32 support)
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
