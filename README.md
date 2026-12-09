@@ -1,9 +1,8 @@
 # <img src="https://raw.githubusercontent.com/imazen/ultrahdr/main/assets/icon.svg" width="32" height="32" align="absmiddle" alt=""> ultrahdr
 
 <!-- crates.io:skip-start -->
-[![crates.io](https://img.shields.io/crates/v/ultrahdr?style=flat-square)](https://crates.io/crates/ultrahdr)
-[![docs.rs](https://img.shields.io/docsrs/ultrahdr/latest?style=flat-square)](https://docs.rs/ultrahdr/latest/ultrahdr/)
-[![deps.rs](https://deps.rs/crate/ultrahdr/latest/status.svg?style=flat-square)](https://deps.rs/crate/ultrahdr)
+[![crates.io](https://img.shields.io/crates/v/ultrahdr-core?style=flat-square)](https://crates.io/crates/ultrahdr-core)
+[![docs.rs](https://img.shields.io/docsrs/ultrahdr-core/latest?style=flat-square)](https://docs.rs/ultrahdr-core/latest/ultrahdr_core/)
 [![MSRV](https://img.shields.io/badge/MSRV-1.92-52525b?style=flat-square)](https://github.com/imazen/ultrahdr/blob/main/Cargo.toml)
 [![codecov](https://img.shields.io/codecov/c/github/imazen/ultrahdr/main?style=flat-square)](https://codecov.io/gh/imazen/ultrahdr)
 <!-- crates.io:skip-end -->
@@ -16,7 +15,7 @@
   </picture>
 </a>
 
-`ultrahdr-core` provides gain-map and color compatibility APIs backed in part by `zenpixels-convert`. `ultrahdr-rs` uses `zenjpeg` to encode and decode Ultra HDR JPEGs.
+`ultrahdr-core` processes gain maps and color for Ultra HDR images. `ultrahdr-rs` uses `zenjpeg` to read and write Ultra HDR JPEGs.
 
 > **Support Tier 3 (Best-Effort) — First-Class Gain Maps Now Live in `zenpixels` / `zencodec`.**
 > Gain maps now have first-class, cross-format support across the zen codec ecosystem via [`zenpixels`](https://github.com/imazen/zenpixels) (`GainMapMetadata`, `PixelBuf`), [`zenpixels-convert`](https://github.com/imazen/zenpixels) (`hdr::Bt2446A`, `hdr::SoftCompress`), and [`zencodec`](https://github.com/imazen/zencodec) (`GainMapRender`, `DecodedGainMap`, `EncodeJob::with_gain_map_pixels`). Going forward, `ultrahdr` will transition to a thin wrapper over those shared APIs. For new projects — especially multi-format HDR workflows — use the `zencodec` + `zenpixels` / `zencodecs` APIs below directly.
