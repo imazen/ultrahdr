@@ -11,6 +11,8 @@
   </picture>
 </a>
 
+`ultrahdr-core` provides gain-map and color compatibility APIs backed in part by `zenpixels-convert`. `ultrahdr-rs` uses `zenjpeg` to encode and decode Ultra HDR JPEGs.
+
 > **Support Tier 3 (Best-Effort) — First-Class Gain Maps Now Live in `zenpixels` / `zencodec`.**
 > Gain maps now have first-class, cross-format support across the zen codec ecosystem via [`zenpixels`](https://github.com/imazen/zenpixels) (`GainMapMetadata`, `PixelBuf`), [`zenpixels-convert`](https://github.com/imazen/zenpixels) (`hdr::Bt2446A`, `hdr::SoftCompress`), and [`zencodec`](https://github.com/imazen/zencodec) (`GainMapRender`, `DecodedGainMap`, `EncodeJob::with_gain_map_pixels`). Going forward, `ultrahdr` will transition to a thin wrapper over those shared APIs. For new projects — especially multi-format HDR workflows — use the `zencodec` + `zenpixels` / `zencodecs` APIs below directly.
 

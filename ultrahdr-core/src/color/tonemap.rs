@@ -105,9 +105,12 @@ pub use zentone::{Bt2408Tonemapper, EetfSpace};
 /// **Deprecated API surface** — slated for removal in 0.5.0. These are
 /// pass-through re-exports; import directly from `zentone::curves`.
 #[doc(hidden)]
+#[allow(deprecated)]
+pub use zentone::curves::{reinhard_extended, reinhard_jodie, reinhard_simple};
+
+#[doc(hidden)]
 pub use zentone::curves::{
     aces_ap1, agx_tonemap, bt2390_tonemap, bt2390_tonemap_ext, filmic_narkowicz, hable_filmic,
-    reinhard_extended, reinhard_jodie, reinhard_simple,
 };
 
 /// Re-exported from [`zentone`]. Filmic spline tonemapper.
@@ -1406,6 +1409,7 @@ fn lookup_lut(lut: &[f32; LUT_SIZE], value: f32, max_hdr: f32) -> f32 {
 // ============================================================================
 
 #[cfg(test)]
+#[allow(deprecated)] // Exercise the compatibility curves as long as they are exported.
 mod tests {
     use super::*;
 

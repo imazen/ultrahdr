@@ -146,7 +146,7 @@ pub fn compute_gainmap_content_fit(
 /// (every gain identical) would otherwise produce a zero-width grid whose
 /// log-range normalization degenerates; 1/16 stop keeps the grid valid while
 /// staying far finer than any visible step.
-pub const CONTENT_FIT_MIN_SPAN_STOPS: f32 = 1.0 / 16.0;
+pub use zenpixels_convert::gainmap::CONTENT_FIT_MIN_SPAN_STOPS;
 
 /// `2^CONTENT_FIT_MIN_SPAN_STOPS` as a linear boost ratio (design-time
 /// constant so the `no_std` build needs no runtime `exp2`; a test pins the

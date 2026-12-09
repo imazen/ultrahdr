@@ -6,18 +6,18 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: ultrahdr-core.txt 306 lines (supported surface) | ultrahdr-core.features.txt 22 added (features: archmage,f16,magetypes,resize,simd,std,tonemap,tonemap-bt2446a) | ultrahdr-core.internal.txt 115 lines (134 hidden + 0 excluded-feature)
+# files: ultrahdr-core.txt 307 lines (supported surface) | ultrahdr-core.features.txt 22 added (features: archmage,f16,magetypes,resize,simd,std,tonemap,tonemap-bt2446a) | ultrahdr-core.internal.txt 112 lines (131 hidden + 0 excluded-feature)
 
 ## summary
 #
 #   pub modules                                15
 #   pub types (struct/enum/trait/alias)        40
-#   pub consts/statics                         25
+#   pub consts/statics                         23
 #   free functions                             77
 #   inherent methods                           53
 #   struct fields                              63
 #   enum variants                              45
-#   re-exports                                 22
+#   re-exports                                 24
 #   trait roster entries (type × trait)        58
 #   auto-trait-complete types                  19
 #
@@ -29,7 +29,7 @@
 #   luminance                         4
 #   metadata                         30
 
-## items (286 lines)
+## items (287 lines)
 
 pub mod ultrahdr_core
 pub use Bt2408Yrgb
@@ -62,10 +62,10 @@ pub color::tonemap::FitMode::PerChannel
 pub color::tonemap::TonemapMode::GainMapInverse(color::GainMapInverter)
 pub color::tonemap::TonemapMode::Luminance(color::LuminanceCurve)
 pub color::tonemap::TonemapMode::PerChannel(color::PerChannelLut)
-pub fn color::AdaptiveTonemapper::apply(&self, &zenpixels::raster::PixelBuf) -> Result<zenpixels::raster::PixelBuf>
-pub fn color::AdaptiveTonemapper::apply_with_gainmap(&self, &zenpixels::raster::PixelBuf, &GainMap, &GainMapMetadata) -> Result<zenpixels::raster::PixelBuf>
-pub fn color::AdaptiveTonemapper::fit(&zenpixels::raster::PixelBuf, &zenpixels::raster::PixelBuf) -> Result<Self>
-pub fn color::AdaptiveTonemapper::fit_with_config(&zenpixels::raster::PixelBuf, &zenpixels::raster::PixelBuf, &color::FitConfig) -> Result<Self>
+pub fn color::AdaptiveTonemapper::apply(&self, &zenpixels::pixel::buf::PixelBuf) -> Result<zenpixels::pixel::buf::PixelBuf>
+pub fn color::AdaptiveTonemapper::apply_with_gainmap(&self, &zenpixels::pixel::buf::PixelBuf, &GainMap, &GainMapMetadata) -> Result<zenpixels::pixel::buf::PixelBuf>
+pub fn color::AdaptiveTonemapper::fit(&zenpixels::pixel::buf::PixelBuf, &zenpixels::pixel::buf::PixelBuf) -> Result<Self>
+pub fn color::AdaptiveTonemapper::fit_with_config(&zenpixels::pixel::buf::PixelBuf, &zenpixels::pixel::buf::PixelBuf, &color::FitConfig) -> Result<Self>
 pub fn color::AdaptiveTonemapper::from_gainmap(&GainMapMetadata) -> Self
 pub fn color::AdaptiveTonemapper::max_hdr_observed(&self) -> f32
 pub fn color::AdaptiveTonemapper::stats(&self) -> &color::FitStats
@@ -98,10 +98,10 @@ pub color::TonemapMode::GainMapInverse(color::GainMapInverter)
 pub color::TonemapMode::Luminance(color::LuminanceCurve)
 pub color::TonemapMode::PerChannel(color::PerChannelLut)
 pub struct color::AdaptiveTonemapper [also: color::tonemap]
-pub fn color::AdaptiveTonemapper::apply(&self, &zenpixels::raster::PixelBuf) -> Result<zenpixels::raster::PixelBuf>
-pub fn color::AdaptiveTonemapper::apply_with_gainmap(&self, &zenpixels::raster::PixelBuf, &GainMap, &GainMapMetadata) -> Result<zenpixels::raster::PixelBuf>
-pub fn color::AdaptiveTonemapper::fit(&zenpixels::raster::PixelBuf, &zenpixels::raster::PixelBuf) -> Result<Self>
-pub fn color::AdaptiveTonemapper::fit_with_config(&zenpixels::raster::PixelBuf, &zenpixels::raster::PixelBuf, &color::FitConfig) -> Result<Self>
+pub fn color::AdaptiveTonemapper::apply(&self, &zenpixels::pixel::buf::PixelBuf) -> Result<zenpixels::pixel::buf::PixelBuf>
+pub fn color::AdaptiveTonemapper::apply_with_gainmap(&self, &zenpixels::pixel::buf::PixelBuf, &GainMap, &GainMapMetadata) -> Result<zenpixels::pixel::buf::PixelBuf>
+pub fn color::AdaptiveTonemapper::fit(&zenpixels::pixel::buf::PixelBuf, &zenpixels::pixel::buf::PixelBuf) -> Result<Self>
+pub fn color::AdaptiveTonemapper::fit_with_config(&zenpixels::pixel::buf::PixelBuf, &zenpixels::pixel::buf::PixelBuf, &color::FitConfig) -> Result<Self>
 pub fn color::AdaptiveTonemapper::from_gainmap(&GainMapMetadata) -> Self
 pub fn color::AdaptiveTonemapper::max_hdr_observed(&self) -> f32
 pub fn color::AdaptiveTonemapper::stats(&self) -> &color::FitStats
@@ -150,12 +150,13 @@ pub fn color::soft_clip_gamut([f32; 3]) -> [f32; 3] [also: color::gamut]
 pub fn color::srgb_eotf(f32) -> f32 [also: color::transfer]
 pub fn color::srgb_oetf(f32) -> f32 [also: color::transfer]
 pub fn color::tonemap_hlg_to_sdr([f32; 3], &color::ToneMapConfig) -> [f32; 3] [also: color::tonemap]
-pub fn color::tonemap_image_to_srgb8(&zenpixels::raster::PixelBuf, zenpixels::color::Primaries) -> Result<alloc::vec::Vec<u8>> [also: color::tonemap]
-pub fn color::tonemap_image_to_srgb8_with_stop(&zenpixels::raster::PixelBuf, zenpixels::color::Primaries, &impl enough::Stop) -> Result<alloc::vec::Vec<u8>> [also: color::tonemap]
+pub fn color::tonemap_image_to_srgb8(&zenpixels::pixel::buf::PixelBuf, zenpixels::color::Primaries) -> Result<alloc::vec::Vec<u8>> [also: color::tonemap]
+pub fn color::tonemap_image_to_srgb8_with_stop(&zenpixels::pixel::buf::PixelBuf, zenpixels::color::Primaries, &impl enough::Stop) -> Result<alloc::vec::Vec<u8>> [also: color::tonemap]
 pub fn color::tonemap_pq_to_sdr([f32; 3], &color::ToneMapConfig) -> [f32; 3] [also: color::tonemap]
 pub fn color::tonemap_to_sdr([f32; 3], zenpixels::color::Transfer, &color::ToneMapConfig) -> [f32; 3] [also: color::tonemap]
 pub fn color::tonemap_to_srgb8([f32; 3], zenpixels::color::Transfer, &color::ToneMapConfig) -> [u8; 3] [also: color::tonemap]
 pub mod gainmap
+pub use gainmap::CONTENT_FIT_MIN_SPAN_STOPS
 pub mod gainmap::apply
 pub gainmap::apply::HdrOutputFormat::LinearFloat
 pub gainmap::apply::HdrOutputFormat::Srgb8
@@ -167,6 +168,7 @@ pub fn gainmap::ShepardsLut::new(u32, u32) -> core::option::Option<Self>
 pub fn gainmap::ShepardsLut::try_new(u32, u32, u32, u32) -> core::option::Option<Self>
 pub mod gainmap::apply_simd
 pub mod gainmap::compute
+pub use gainmap::compute::CONTENT_FIT_MIN_SPAN_STOPS
 pub gainmap::compute::GainMapConfig::alternate_hdr_headroom: f32
 pub gainmap::compute::GainMapConfig::alternate_offset: f32
 pub gainmap::compute::GainMapConfig::base_hdr_headroom: f32
@@ -195,15 +197,14 @@ pub fn gainmap::GainMapLut::new(&GainMapMetadata, f32) -> Self
 pub struct gainmap::ShepardsLut [also: gainmap::apply]
 pub fn gainmap::ShepardsLut::new(u32, u32) -> core::option::Option<Self>
 pub fn gainmap::ShepardsLut::try_new(u32, u32, u32, u32) -> core::option::Option<Self>
-pub const gainmap::CONTENT_FIT_MIN_SPAN_STOPS: f32 [also: gainmap::compute]
 pub fn gainmap::apply_gain_row_presampled(&[[f32; 3]], &[[f32; 3]], [f32; 3], [f32; 3], &mut [[f32; 3]]) [also: gainmap::apply_simd]
 pub fn gainmap::apply_gain_row_scalar(&[[f32; 3]], &[u8], &[f32; 256], &mut [[f32; 3]]) [also: gainmap::apply_simd]
-pub fn gainmap::apply_gainmap(&zenpixels::raster::PixelBuf, &GainMap, &GainMapMetadata, f32, gainmap::HdrOutputFormat, impl enough::Stop) -> Result<zenpixels::raster::PixelBuf> [also: gainmap::apply]
-pub fn gainmap::apply_gainmap_slice(zenpixels::raster::PixelView<'_>, &GainMap, &GainMapMetadata, f32, gainmap::HdrOutputFormat, impl enough::Stop) -> Result<zenpixels::raster::PixelBuf> [also: gainmap::apply]
+pub fn gainmap::apply_gainmap(&zenpixels::pixel::buf::PixelBuf, &GainMap, &GainMapMetadata, f32, gainmap::HdrOutputFormat, impl enough::Stop) -> Result<zenpixels::pixel::buf::PixelBuf> [also: gainmap::apply]
+pub fn gainmap::apply_gainmap_slice(zenpixels::pixel::view::PixelView<'_>, &GainMap, &GainMapMetadata, f32, gainmap::HdrOutputFormat, impl enough::Stop) -> Result<zenpixels::pixel::buf::PixelBuf> [also: gainmap::apply]
 pub fn gainmap::calculate_weight(f32, &GainMapMetadata) -> f32 [also: gainmap::apply]
-pub fn gainmap::compute_gainmap(&zenpixels::raster::PixelBuf, &zenpixels::raster::PixelBuf, &gainmap::GainMapConfig, impl enough::Stop) -> Result<(GainMap, GainMapMetadata)> [also: gainmap::compute]
-pub fn gainmap::compute_gainmap_content_fit(zenpixels::raster::PixelView<'_>, zenpixels::raster::PixelView<'_>, &gainmap::GainMapConfig, impl enough::Stop) -> Result<(GainMap, GainMapMetadata)> [also: gainmap::compute]
-pub fn gainmap::compute_gainmap_slice(zenpixels::raster::PixelView<'_>, zenpixels::raster::PixelView<'_>, &gainmap::GainMapConfig, impl enough::Stop) -> Result<(GainMap, GainMapMetadata)> [also: gainmap::compute]
+pub fn gainmap::compute_gainmap(&zenpixels::pixel::buf::PixelBuf, &zenpixels::pixel::buf::PixelBuf, &gainmap::GainMapConfig, impl enough::Stop) -> Result<(GainMap, GainMapMetadata)> [also: gainmap::compute]
+pub fn gainmap::compute_gainmap_content_fit(zenpixels::pixel::view::PixelView<'_>, zenpixels::pixel::view::PixelView<'_>, &gainmap::GainMapConfig, impl enough::Stop) -> Result<(GainMap, GainMapMetadata)> [also: gainmap::compute]
+pub fn gainmap::compute_gainmap_slice(zenpixels::pixel::view::PixelView<'_>, zenpixels::pixel::view::PixelView<'_>, &gainmap::GainMapConfig, impl enough::Stop) -> Result<(GainMap, GainMapMetadata)> [also: gainmap::compute]
 pub mod limits
 pub const limits::MAX_GAMMA: f64
 pub const limits::MAX_HEADROOM_MAGNITUDE: f64
@@ -298,21 +299,21 @@ pub GainMapConfig::max_boost: f32
 pub GainMapConfig::min_boost: f32
 pub GainMapConfig::multi_channel: bool
 pub GainMapConfig::scale_factor: u8
-pub fn clone_pixel_buffer(&zenpixels::raster::PixelBuf) -> zenpixels::raster::PixelBuf
+pub fn clone_pixel_buffer(&zenpixels::pixel::buf::PixelBuf) -> zenpixels::pixel::buf::PixelBuf
 pub fn compute_gain_row(&[f32], &[f32], u8, zenpixels::color::Primaries, zenpixels::color::Primaries, &mut [u8], &gainmap::GainMapConfig, &mut (f32, f32)) [also: gainmap, gainmap::compute]
 pub fn descriptor_for(zenpixels::layout::SampleLayout, zenpixels::color::Primaries, zenpixels::color::Transfer) -> zenpixels::color::PixelFormat
 pub fn from_apple_headroom(&metadata::apple::AppleHdrInfo) -> core::option::Option<GainMapMetadata> [also: metadata::apple]
 pub fn full_reconstruction_boost(&GainMapMetadata) -> f32
-pub fn new_pixel_buffer(u32, u32, zenpixels::layout::SampleLayout, zenpixels::color::Primaries, zenpixels::color::Transfer) -> Result<zenpixels::raster::PixelBuf>
+pub fn new_pixel_buffer(u32, u32, zenpixels::layout::SampleLayout, zenpixels::color::Primaries, zenpixels::color::Transfer) -> Result<zenpixels::pixel::buf::PixelBuf>
 pub fn parse_apple_makernote(&[u8]) -> core::option::Option<metadata::apple::AppleHdrInfo> [also: metadata::apple]
 pub fn parse_exif_for_apple_hdr(&[u8]) -> core::option::Option<metadata::apple::AppleHdrInfo> [also: metadata::apple]
-pub fn pixel_buffer_from_vec(alloc::vec::Vec<u8>, u32, u32, zenpixels::layout::SampleLayout, zenpixels::color::Primaries, zenpixels::color::Transfer) -> Result<zenpixels::raster::PixelBuf>
+pub fn pixel_buffer_from_vec(alloc::vec::Vec<u8>, u32, u32, zenpixels::layout::SampleLayout, zenpixels::color::Primaries, zenpixels::color::Transfer) -> Result<zenpixels::pixel::buf::PixelBuf>
 pub fn require_supported_format(zenpixels::layout::SampleLayout) -> Result<()>
 pub fn validate_gainmap_magnitude(&GainMapMetadata) -> Result<()>
 pub fn validate_gainmap_metadata(&GainMapMetadata) -> Result<()>
 pub fn validate_ultrahdr_dimensions(u32, u32) -> Result<()>
-pub fn validate_ultrahdr_image(&zenpixels::raster::PixelBuf) -> Result<()>
-pub fn validate_ultrahdr_slice(&zenpixels::raster::PixelView<'_>) -> Result<()>
+pub fn validate_ultrahdr_image(&zenpixels::pixel::buf::PixelBuf) -> Result<()>
+pub fn validate_ultrahdr_slice(&zenpixels::pixel::view::PixelView<'_>) -> Result<()>
 pub type Fraction = zenmeta::gainmap::Fraction
 pub type GainMapMetadata = zenpixels::color::GainMapMetadata
 pub type Result<T> = core::result::Result<T, whereat::at::At<Error>>

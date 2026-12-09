@@ -10,72 +10,9 @@ use ultrahdr_core::{PixelFormat, Stop, TransferFunction, Unstoppable};
 use ultrahdr_core::{GainMap, PixelBuffer, clone_pixel_buffer, pixel_buffer_from_vec};
 
 use whereat::at;
-use zenjpeg::container::mpf::create_mpf_header;
-use zenjpeg::container::xmp::create_xmp_app1_marker;
-use zenmeta::gainmap::{
-    ISO_21496_1_PRIMARY_APP2_BODY, Iso21496Format,
-    serialize_iso21496_metadata as serialize_iso21496_fmt,
-};
-use zenmeta::xmp::gainmap::{generate_gainmap_xmp, generate_primary_xmp};
 use zenpixels::ColorSpace;
 
-use crate::jpeg::{
-    JpegSegment, create_icc_markers, get_icc_profile_for_gamut, insert_segment_after_soi,
-};
-
-/// Wrap a body in a JPEG APP2 marker (`FF E2` + big-endian length including
-/// the length bytes themselves + body).
-///
-/// Inlined equivalent of the retired
-/// `ultrahdr_core::metadata::iso_jpeg::create_iso_app2_marker` helper.
-fn wrap_app2(body: &[u8]) -> Vec<u8> {
-    let total_length = 2 + body.len();
-    let mut marker = Vec::with_capacity(4 + body.len());
-    marker.extend_from_slice(&[
-        0xFF,
-        0xE2,
-        ((total_length >> 8) & 0xFF) as u8,
-        (total_length & 0xFF) as u8,
-    ]);
-    marker.extend_from_slice(body);
-    marker
-}
-
-/// Assemble the gain-map secondary's metadata APP markers (XMP APP1 and/or
-/// ISO 21496-1 APP2) in canonical order. Inlined equivalent of the retired
-/// `ultrahdr_core::metadata::xmp::build_gainmap_metadata_markers`.
-fn build_gainmap_metadata_markers(
-    metadata: &GainMapMetadata,
-    format: GainMapEncodingFormat,
-) -> Result<Vec<Vec<u8>>> {
-    let mut markers = Vec::with_capacity(2);
-    if matches!(
-        format,
-        GainMapEncodingFormat::Xmp | GainMapEncodingFormat::Both
-    ) {
-        let xmp =
-            generate_gainmap_xmp(metadata).map_err(|err| at!(Error::XmpParse(err.to_string())))?;
-        markers.push(create_xmp_app1_marker(&xmp));
-    }
-    if matches!(
-        format,
-        GainMapEncodingFormat::Iso21496 | GainMapEncodingFormat::Both
-    ) {
-        // Preserves prior behavior: `JxlJhgm` and `JpegApp2` serialize the
-        // same payload (zencodec::gainmap::serialize_iso21496_fmt_into).
-        let iso_body = serialize_iso21496_fmt(metadata, Iso21496Format::JpegApp2BodyWithUrn)
-            .map_err(|err| at!(Error::IsoParse(err.to_string())))?;
-        markers.push(wrap_app2(&iso_body));
-    }
-    Ok(markers)
-}
-
-/// Retired helper: version-only ISO 21496-1 APP2 for the primary JPEG.
-///
-/// Thin wrapper around `zencodec::gainmap::ISO_21496_1_PRIMARY_APP2_BODY`.
-fn create_version_only_iso_app2() -> Vec<u8> {
-    wrap_app2(ISO_21496_1_PRIMARY_APP2_BODY)
-}
+use crate::jpeg::get_icc_profile_for_gamut;
 
 /// Assemble an Ultra HDR JPEG from pre-encoded components.
 ///
@@ -110,89 +47,13 @@ pub fn encode_ultrahdr_with_format(
     gamut: ColorPrimaries,
     format: GainMapEncodingFormat,
 ) -> Result<Vec<u8>> {
-    // Build metadata markers for the gain map JPEG (XMP and/or ISO 21496-1).
-    let metadata_markers = build_gainmap_metadata_markers(metadata, format)?;
-
-    // Inject metadata markers into the gain map JPEG after SOI.
-    let mut gainmap_final = gainmap_jpeg.to_vec();
-    // Insert in reverse order so each goes right after SOI
-    for marker in metadata_markers.iter().rev() {
-        let segment = JpegSegment {
-            marker: marker[1], // FF xx — take the marker byte
-            data: marker[4..].to_vec(),
-            offset: 0,
-        };
-        gainmap_final = insert_segment_after_soi(&gainmap_final, &segment)?;
-    }
-
-    // Generate primary XMP with container directory (points to gain map by size).
-    let primary_xmp = generate_primary_xmp(gainmap_final.len());
-    let primary_xmp_marker = create_xmp_app1_marker(&primary_xmp);
-
-    // Generate ICC profile
-    let icc_profile = get_icc_profile_for_gamut(gamut);
-    let icc_markers = create_icc_markers(&icc_profile);
-
-    // Insert primary XMP after SOI
-    let xmp_segment = JpegSegment {
-        marker: 0xE1,
-        data: primary_xmp_marker[4..].to_vec(),
-        offset: 0,
-    };
-    let mut primary = insert_segment_after_soi(base_jpeg, &xmp_segment)?;
-
-    // Insert version-only ISO 21496-1 APP2 into primary JPEG when ISO is enabled.
-    // This 4-byte block (min_version=0, writer_version=0) signals ISO 21496-1
-    // awareness. The actual gain map metadata lives in the secondary JPEG's APP2.
-    let include_iso = matches!(
+    zenjpeg::ultrahdr::assemble_ultrahdr_jpeg(
+        base_jpeg,
+        gainmap_jpeg,
+        metadata,
+        get_icc_profile_for_gamut(gamut),
         format,
-        GainMapEncodingFormat::Iso21496 | GainMapEncodingFormat::Both
-    );
-    if include_iso {
-        let version_marker = create_version_only_iso_app2();
-        let iso_segment = JpegSegment {
-            marker: 0xE2,
-            data: version_marker[4..].to_vec(),
-            offset: 0,
-        };
-        primary = insert_segment_after_soi(&primary, &iso_segment)?;
-    }
-
-    // Insert ICC markers
-    for icc_marker in &icc_markers {
-        let icc_segment = JpegSegment {
-            marker: 0xE2,
-            data: icc_marker[4..].to_vec(),
-            offset: 0,
-        };
-        primary = insert_segment_after_soi(&primary, &icc_segment)?;
-    }
-
-    // Calculate sizes for MPF
-    let mpf_insert_pos = 2;
-    let mpf_estimate = create_mpf_header(0, 0, Some(mpf_insert_pos)).len();
-    let primary_with_mpf_len = primary.len() + mpf_estimate;
-
-    // Create MPF header
-    let mpf_header = create_mpf_header(
-        primary_with_mpf_len,
-        gainmap_final.len(),
-        Some(mpf_insert_pos),
-    );
-
-    // Insert MPF header
-    let mpf_segment = JpegSegment {
-        marker: 0xE2,
-        data: mpf_header[4..].to_vec(),
-        offset: 0,
-    };
-    let primary_final = insert_segment_after_soi(&primary, &mpf_segment)?;
-
-    // Concatenate primary and gain map
-    let mut result = primary_final;
-    result.extend_from_slice(&gainmap_final);
-
-    Ok(result)
+    )
 }
 
 /// Assemble pre-encoded components after explicit privacy filtering.
@@ -527,7 +388,9 @@ impl Encoder {
         };
 
         // Encode gain map JPEG
-        let gainmap_jpeg = self.encode_gainmap_jpeg(&gainmap, &stop)?;
+        let gainmap_jpeg =
+            zenjpeg::ultrahdr::encode_gainmap_jpeg(&gainmap, self.gainmap_quality as f32, &stop)
+                .map_err(map_jpeg_encode_error)?;
 
         let gamut = base_primaries(&sdr);
         encode_ultrahdr(&base_jpeg, &gainmap_jpeg, &metadata, gamut)
@@ -638,38 +501,6 @@ impl Encoder {
                 ))));
             }
         }
-        enc.finish().map_err(map_jpeg_encode_error)
-    }
-
-    /// Encode gain map to JPEG.
-    ///
-    /// Single-channel maps encode as grayscale; multi-channel (RGB) maps
-    /// encode as YCbCr **4:4:4** — the three planes are independent
-    /// per-channel gains, not a natural image, so chroma subsampling would
-    /// smear the R/B gain fields (and the decoder's per-channel sampler
-    /// reads them back at full resolution). The pre-2026-08-27 code
-    /// encoded `gainmap.data` as grayscale regardless of `channels`,
-    /// which fed w*h*3 bytes into a w×h Gray8 encoder ("pushed 3h rows
-    /// but image height is only h").
-    fn encode_gainmap_jpeg(&self, gainmap: &GainMap, stop: impl Stop) -> Result<Vec<u8>> {
-        use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
-
-        let (config, layout) = if gainmap.channels == 3 {
-            (
-                EncoderConfig::ycbcr(self.gainmap_quality as f32, ChromaSubsampling::None),
-                PixelLayout::Rgb8Srgb,
-            )
-        } else {
-            (
-                EncoderConfig::grayscale(self.gainmap_quality as f32),
-                PixelLayout::Gray8Srgb,
-            )
-        };
-        let mut enc = config
-            .encode_from_bytes(gainmap.width, gainmap.height, layout)
-            .map_err(map_jpeg_encode_error)?;
-        enc.push_packed(&gainmap.data, stop)
-            .map_err(map_jpeg_encode_error)?;
         enc.finish().map_err(map_jpeg_encode_error)
     }
 }

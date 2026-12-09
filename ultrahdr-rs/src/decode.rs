@@ -7,10 +7,10 @@ use ultrahdr_core::{
 };
 use whereat::at;
 use zenjpeg::container::marker::find_jpeg_boundaries;
+use zenjpeg::container::xmp::parse_xmp;
 use zenmeta::gainmap::{
     ISO_21496_1_URN, Iso21496Format, parse_iso21496_metadata as parse_iso21496_fmt,
 };
-use zenmeta::xmp::gainmap::parse_xmp;
 
 use crate::container::{self, AppSegment};
 
@@ -567,11 +567,11 @@ impl<'a> Decoder<'a> {
         {
             self.is_ultrahdr = true;
             // Try parsing numeric metadata from primary XMP (legacy format)
-            if let Ok(parsed) = parse_xmp(&xmp_str)
-                && (parsed.params.alternate_hdr_headroom().to_f64() != 0.0
-                    || parsed.params.channel(0).max_gain_stops().to_f64() != 0.0)
+            if let Ok((metadata, _)) = parse_xmp(&xmp_str)
+                && (metadata.alternate_hdr_headroom().to_f64() != 0.0
+                    || metadata.channel(0).max_gain_stops().to_f64() != 0.0)
             {
-                self.metadata = Some(parsed.params);
+                self.metadata = Some(metadata);
             }
         }
 
@@ -619,9 +619,9 @@ impl<'a> Decoder<'a> {
                     let gm_segments = container::scan_segments(gm);
                     if let Some(gm_xmp) = find_xmp_in_segments(&gm_segments)
                         && gm_xmp.contains("hdrgm:")
-                        && let Ok(parsed) = parse_xmp(&gm_xmp)
+                        && let Ok((metadata, _)) = parse_xmp(&gm_xmp)
                     {
-                        self.metadata = Some(parsed.params);
+                        self.metadata = Some(metadata);
                     }
                 }
             }
@@ -641,9 +641,9 @@ impl<'a> Decoder<'a> {
                     let gm_segments = container::scan_segments(gm_data);
                     if let Some(gm_xmp) = find_xmp_in_segments(&gm_segments)
                         && gm_xmp.contains("hdrgm:")
-                        && let Ok(parsed) = parse_xmp(&gm_xmp)
+                        && let Ok((metadata, _)) = parse_xmp(&gm_xmp)
                     {
-                        self.metadata = Some(parsed.params);
+                        self.metadata = Some(metadata);
                     }
                 }
             }

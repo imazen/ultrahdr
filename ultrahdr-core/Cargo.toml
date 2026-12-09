@@ -1,6 +1,6 @@
 [package]
 name = "ultrahdr-core"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -69,17 +69,14 @@ zenmeta = { version = "0.1.0", default-features = false, features = ["apple", "g
 # behind the `tonemap` feature (default-on) so decoder-only consumers can
 # build with `--no-default-features --features std` and drop the transitive
 # zentone dependency.
-# Registry dep so the repo is consumable as a git dependency (an in-manifest
-# path that escapes the repo breaks `git = ...` consumers). Local lockstep
-# development against the sibling checkout comes from the workspace-root
-# `[patch.crates-io]` instead — same layout, same behavior.
-zentone = { version = ">=0.1.0, <0.3.0", default-features = false, features = ["experimental"], optional = true }
+# Use the 0.2 release branch. The workspace patch gives zenjpeg the same trait identity.
+zentone = { git = "https://github.com/imazen/zentone", branch = "chore/release-0.2.0", version = "0.2.0", default-features = false, features = ["experimental"], optional = true }
 
 # High-quality gain map resampling (optional)
 zenresize = { workspace = true, optional = true }
 
-# BT.2446 Method A and content-light measurement are opt-in.
-zenpixels-convert = { version = ">=0.6.0, <0.8.0", default-features = false, features = ["bt2446a"], optional = true }
+# Shared gain-map processing and HDR conversion.
+zenpixels-convert = { version = "0.6.0", default-features = false, features = ["gainmap", "hdr-transfers", "bt2446a"] }
 
 # Native-only: proptest uses rusty-fork/wait-timeout (no wasm32 support)
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -97,7 +94,7 @@ required-features = ["simd"]
 
 [features]
 default = ["std", "tonemap"]
-std = ["enough/std", "archmage?/std", "magetypes?/std", "linear-srgb/std", "zentone?/std", "whereat/std", "zenpixels-convert?/std", "half?/std"]
+std = ["enough/std", "archmage?/std", "magetypes?/std", "linear-srgb/std", "zentone?/std", "whereat/std", "zenpixels-convert/std", "half?/std"]
 # Gates the zentone-backed re-exports (LumaToneMap, LumaGainMapSplitter,
 # Bt2408Yrgb, HableFilmic, ExtendedReinhardLuma, LumaFn, SplitConfig,
 # SplitStats) at the crate root, plus the `color::tonemap` and
@@ -105,7 +102,7 @@ std = ["enough/std", "archmage?/std", "magetypes?/std", "linear-srgb/std", "zent
 # `--no-default-features --features std` to drop the transitive zentone dep.
 tonemap = ["dep:zentone"]
 # Re-exports BT.2446 Method A and content-light measurement from zenpixels-convert.
-tonemap-bt2446a = ["dep:zenpixels-convert"]
+tonemap-bt2446a = []
 simd = ["archmage", "magetypes"]  # Enable explicit SIMD optimizations
 # f16 (IEEE 754 half-precision) pixel support via the `half` crate. Default-off
 # (opt-in). Enables: reading `RgbaF16`/`RgbF16` SDR/HDR input (otherwise rejected

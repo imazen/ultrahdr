@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-zenpixels = { version = ">=0.6.0, <0.8.0", default-features = false }
+zenpixels = { version = "0.6.0", default-features = false }
 
 [dependencies.ultrahdr-core]
 path = "../ultrahdr-core"
@@ -21,7 +21,7 @@ path = "../ultrahdr-rs"
 
 [dependencies.zenjpeg]
 git = "https://github.com/imazen/zenjpeg"
-rev = "cd32d5947cd0110c539198946448bd2bce0bf3f5"
+branch = "feat/0.6-simplified"
 
 [dependencies.zencodec]
 version = ">=0.2.0, <0.4.0"
@@ -32,10 +32,7 @@ members = ["."]
 
 # Standalone workspace: keep the integration pins in sync with the root.
 [patch.crates-io]
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "12a0f5bb1a8f924c467194f42a6543da6f5e52dc" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "12a0f5bb1a8f924c467194f42a6543da6f5e52dc" }
-garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
-linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "2782cc6a2dbd4efaed95b6650f5f04a677be509e" }
+zentone = { git = "https://github.com/imazen/zentone", branch = "chore/release-0.2.0" }
 ultrahdr-core = { path = "../ultrahdr-core" }
 zencodec = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
 zenmeta = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
@@ -79,10 +76,5 @@ name = "tonemap"
 path = "fuzz_targets/tonemap.rs"
 doc = false
 
-# No direct `zentone` dependency and no `[patch.crates-io]` for it here (#32):
-# ultrahdr-core requires registry `zentone = "0.1.0"`, and the sibling
-# checkout is 0.2.0, so a path patch can never satisfy that requirement —
-# cargo silently ignored it and the direct path dep pulled in a SECOND zentone
-# whose `ToneMap` trait didn't apply to ultrahdr-core's types. The tonemap
-# target imports `ToneMap` through ultrahdr-core's re-export instead, so it
-# always sees the one zentone ultrahdr-core was built against.
+# The tonemap target imports ToneMap through ultrahdr-core so it uses the
+# same trait source as the relay.
