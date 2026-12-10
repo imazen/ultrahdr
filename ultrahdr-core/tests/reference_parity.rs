@@ -50,19 +50,21 @@ fn rows(csv: &str) -> impl Iterator<Item = Vec<&str>> {
 /// fixed parameters baked into the C++ extractors. `headroom_*` fields
 /// don't affect [`apply_gain_row_presampled`]; they're irrelevant here.
 fn apply_metadata(gain_min_log2: f64, gain_max_log2: f64) -> GainMapMetadata {
-    let ch = GainMapChannel {
-        min: gain_min_log2,
-        max: gain_max_log2,
-        gamma: 1.0,
-        base_offset: 1.0 / 64.0,
-        alternate_offset: 1.0 / 64.0,
-    };
-    let mut md = GainMapMetadata::default();
-    md.channels = [ch; 3];
-    md.base_hdr_headroom = 0.0;
-    md.alternate_hdr_headroom = gain_max_log2;
-    md.use_base_color_space = true;
-    md
+    let ch = GainMapChannel::new(
+        zenpixels::SignedFraction::from_f32_approx(gain_min_log2 as f32).unwrap(),
+        zenpixels::SignedFraction::from_f32_approx(gain_max_log2 as f32).unwrap(),
+        zenpixels::UnsignedFraction::ONE,
+        zenpixels::SignedFraction::ONE_64TH,
+        zenpixels::SignedFraction::ONE_64TH,
+    )
+    .unwrap();
+    GainMapMetadata::new(
+        zenpixels::GainMapChannels::Shared(ch),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::from_f32_approx(gain_max_log2 as f32).unwrap(),
+        zenpixels::GainMapColorSpace::Base,
+    )
+    .unwrap()
 }
 
 /// Closed-form per-pixel apply. Mirrors `GainMapLut::new` (gamma + log2
@@ -70,17 +72,18 @@ fn apply_metadata(gain_min_log2: f64, gain_max_log2: f64) -> GainMapMetadata {
 /// computed in float without going through the byte LUT — so the test
 /// exercises the formula, not the 8-bit quantization.
 fn apply_one(metadata: &GainMapMetadata, weight: f32, gain_norm: f32, base: f32) -> f32 {
-    let ch = &metadata.channels[0];
-    let log_min_natural = (ch.min * core::f64::consts::LN_2) as f32;
-    let log_max_natural = (ch.max * core::f64::consts::LN_2) as f32;
-    let gamma_undo = if ch.gamma != 1.0 && ch.gamma > 0.0 {
-        gain_norm.powf(1.0 / ch.gamma as f32)
+    let ch = metadata.channel(0);
+    let log_min_natural = (ch.min_gain_stops().to_f64() * core::f64::consts::LN_2) as f32;
+    let log_max_natural = (ch.max_gain_stops().to_f64() * core::f64::consts::LN_2) as f32;
+    let gamma = ch.gamma().to_f64();
+    let gamma_undo = if gamma != 1.0 && gamma > 0.0 {
+        gain_norm.powf(1.0 / gamma as f32)
     } else {
         gain_norm
     };
     let log_gain = log_min_natural + gamma_undo * (log_max_natural - log_min_natural);
     let linear_gain = (log_gain * weight).exp();
-    (base + ch.base_offset as f32) * linear_gain - ch.alternate_offset as f32
+    (base + ch.base_offset().to_f32()) * linear_gain - ch.alternate_offset().to_f32()
 }
 
 #[test]
@@ -145,9 +148,21 @@ fn libavif_weight_parity() {
 
         // Our calculate_weight takes display_boost (linear) — convert back.
         let display_boost = (display as f64).exp2() as f32;
-        let mut metadata = GainMapMetadata::default();
-        metadata.base_hdr_headroom = base as f64;
-        metadata.alternate_hdr_headroom = alt as f64;
+        let ch = GainMapChannel::new(
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::SignedFraction::from_int(2),
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ONE_64TH,
+            zenpixels::SignedFraction::ONE_64TH,
+        )
+        .unwrap();
+        let metadata = GainMapMetadata::new(
+            zenpixels::GainMapChannels::Shared(ch),
+            zenpixels::UnsignedFraction::from_f32_approx(base).unwrap(),
+            zenpixels::UnsignedFraction::from_f32_approx(alt).unwrap(),
+            zenpixels::GainMapColorSpace::Base,
+        )
+        .unwrap();
         let got = calculate_weight(display_boost, &metadata);
 
         let err = (got - expected).abs();

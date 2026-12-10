@@ -338,14 +338,14 @@ fn mpf_first_sample_detected_as_ultrahdr() {
     assert!(d.is_ultrahdr(), "is_ultrahdr must detect this layout");
     let meta = d.metadata().expect("hdrgm metadata must parse");
     assert!(
-        (meta.channels[0].max - 2.072094).abs() < 1e-5,
+        (meta.channel(0).max_gain_stops().to_f64() - 2.072094).abs() < 1e-5,
         "gain max should be ~2.072094, got {}",
-        meta.channels[0].max
+        meta.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        (meta.alternate_hdr_headroom - 2.300448).abs() < 1e-5,
+        (meta.alternate_hdr_headroom().to_f64() - 2.300448).abs() < 1e-5,
         "alternate headroom should be ~2.300448, got {}",
-        meta.alternate_hdr_headroom
+        meta.alternate_hdr_headroom().to_f64()
     );
     let gm = d.decode_gainmap().expect("gain map must decode");
     assert!(gm.width > 0 && gm.height > 0);
@@ -469,8 +469,8 @@ fn limits_valid_input_decodes_byte_identical() {
     assert_eq!(sdr_plain.width(), sdr_limited.width());
     assert_eq!(sdr_plain.height(), sdr_limited.height());
     assert_eq!(
-        sdr_plain.as_slice().as_strided_bytes(),
-        sdr_limited.as_slice().as_strided_bytes(),
+        sdr_plain.as_strided().unwrap().0,
+        sdr_limited.as_strided().unwrap().0,
         "SDR pixels must be byte-identical with and without limits"
     );
 
@@ -481,8 +481,8 @@ fn limits_valid_input_decodes_byte_identical() {
     let hdr_plain = plain.decode_hdr(4.0).unwrap();
     let hdr_limited = limited.decode_hdr(4.0).unwrap();
     assert_eq!(
-        hdr_plain.as_slice().as_strided_bytes(),
-        hdr_limited.as_slice().as_strided_bytes(),
+        hdr_plain.as_strided().unwrap().0,
+        hdr_limited.as_strided().unwrap().0,
         "HDR pixels must be byte-identical with and without limits"
     );
 }
@@ -543,17 +543,11 @@ fn stop_unstoppable_matches_plain_decode() {
     let b = decoder
         .decode_sdr_with_stop(ultrahdr_rs::Unstoppable)
         .unwrap();
-    assert_eq!(
-        a.as_slice().as_strided_bytes(),
-        b.as_slice().as_strided_bytes()
-    );
+    assert_eq!(a.as_strided().unwrap().0, b.as_strided().unwrap().0);
 
     let h1 = decoder.decode_hdr(4.0).unwrap();
     let h2 = decoder
         .decode_hdr_with_stop(4.0, ultrahdr_rs::Unstoppable)
         .unwrap();
-    assert_eq!(
-        h1.as_slice().as_strided_bytes(),
-        h2.as_slice().as_strided_bytes()
-    );
+    assert_eq!(h1.as_strided().unwrap().0, h2.as_strided().unwrap().0);
 }

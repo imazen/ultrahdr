@@ -23,8 +23,8 @@
 //! - <https://photoinvestigator.co/blog/the-mystery-of-maker-apple-metadata/>
 //!
 //! The shared reader in zenmeta performs byte parsing with `no_std` + `alloc`.
-//! These wrappers retain ultrahdr-core's published types and tolerant parsing
-//! behavior; strict inspection is available directly from zenmeta.
+//! These wrappers retain ultrahdr-core's published types while delegating to
+//! zenmeta's Apple MakerNote parser.
 
 #[cfg(test)]
 use alloc::vec::Vec;
@@ -74,7 +74,7 @@ impl AppleHdrInfo {
     /// stops = max(stops, 0)
     /// ```
     pub fn headroom_stops(&self) -> Option<f64> {
-        zenmeta::apple::compatibility::headroom_stops(&self.as_shared())
+        self.as_shared().headroom_stops()
     }
 
     fn as_shared(&self) -> zenmeta::apple::AppleHdrInfo {
@@ -118,16 +118,9 @@ impl AppleHdrInfo {
 /// gain-map round-trip test is the authority on fidelity.
 pub fn from_apple_headroom(info: &AppleHdrInfo) -> Option<GainMapMetadata> {
     let stops = info.headroom_stops()?;
-    // `GainMapParams` is `#[non_exhaustive]`: build via Default + field set.
-    let mut params = GainMapMetadata::default();
-    params.base_hdr_headroom = 0.0;
-    params.alternate_hdr_headroom = stops;
-    for ch in &mut params.channels {
-        ch.min = 0.0;
-        ch.max = stops;
-        ch.gamma = 1.0;
-    }
-    Some(params)
+    Some(crate::types::metadata_from_arrays(
+        [0.0; 3], [stops; 3], [1.0; 3], [0.0; 3], [0.0; 3], 0.0, stops, true, false,
+    ))
 }
 
 /// Extract Apple HDR info directly from EXIF TIFF bytes (e.g. the payload of a
@@ -138,7 +131,7 @@ pub fn from_apple_headroom(info: &AppleHdrInfo) -> Option<GainMapMetadata> {
 /// IFD. Returns `None` if the bytes are not a parseable TIFF, lack an Apple
 /// MakerNote, or carry no HDR tags.
 pub fn parse_exif_for_apple_hdr(exif: &[u8]) -> Option<AppleHdrInfo> {
-    zenmeta::apple::compatibility::parse_exif_for_apple_hdr(exif).map(AppleHdrInfo::from_shared)
+    zenmeta::apple::parse_exif_for_apple_hdr(exif).map(AppleHdrInfo::from_shared)
 }
 
 /// Parse an Apple iOS MakerNote blob (`"Apple iOS\0"` + version + byte-order
@@ -147,10 +140,10 @@ pub fn parse_exif_for_apple_hdr(exif: &[u8]) -> Option<AppleHdrInfo> {
 /// Addressing has two bases (verified against iPhone 8/13/16/17 captures):
 /// the byte-order marker and IFD live at offset 12, but the entries' *value
 /// offsets* for out-of-line data are relative to the MakerNote start
-/// (`maker[0]`). Returns `None` only if the blob is not a recognizable Apple
-/// MakerNote; a malformed individual entry is skipped, not fatal.
+/// (`maker[0]`). Returns `None` for unrecognized notes, malformed entries, or
+/// duplicate rendering tags.
 pub fn parse_apple_makernote(maker: &[u8]) -> Option<AppleHdrInfo> {
-    zenmeta::apple::compatibility::parse_apple_makernote(maker).map(AppleHdrInfo::from_shared)
+    zenmeta::apple::parse_apple_makernote(maker).map(AppleHdrInfo::from_shared)
 }
 
 #[cfg(test)]
@@ -209,14 +202,15 @@ mod tests {
             hdr_image_type: Some(3),
         };
         let p = from_apple_headroom(&hi).unwrap();
-        assert!((p.alternate_hdr_headroom - 3.0).abs() < 1e-9);
-        assert_eq!(p.base_hdr_headroom, 0.0);
-        for ch in &p.channels {
-            assert_eq!(ch.min, 0.0);
-            assert!((ch.max - 3.0).abs() < 1e-9);
-            assert_eq!(ch.gamma, 1.0);
+        assert!((p.alternate_hdr_headroom().to_f64() - 3.0).abs() < 1e-6);
+        assert_eq!(p.base_hdr_headroom().to_f64(), 0.0);
+        for i in 0..3 {
+            let ch = p.channel(i);
+            assert_eq!(ch.min_gain_stops().to_f64(), 0.0);
+            assert!((ch.max_gain_stops().to_f64() - 3.0).abs() < 1e-6);
+            assert_eq!(ch.gamma().to_f64(), 1.0);
         }
-        assert!(p.validate().is_ok());
+        assert!(p.is_valid());
     }
 
     /// Build a big-endian Apple MakerNote blob carrying the three HDR tags and

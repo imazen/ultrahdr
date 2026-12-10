@@ -36,7 +36,7 @@ fn sdr_base(w: u32, h: u32) -> ultrahdr_core::PixelBuffer {
         data,
         w,
         h,
-        PixelFormat::Rgb8,
+        PixelFormat::RGB8,
         ColorPrimaries::Bt709,
         TransferFunction::Srgb,
     )
@@ -45,17 +45,23 @@ fn sdr_base(w: u32, h: u32) -> ultrahdr_core::PixelBuffer {
 
 /// Per-channel ISO 21496-1 metadata with distinct channel maxes.
 fn rgb_metadata() -> GainMapMetadata {
-    let mut m = GainMapMetadata::default();
-    for (i, max) in [1.2f64, 1.3, 1.1].into_iter().enumerate() {
-        m.channels[i].min = 0.0;
-        m.channels[i].max = max;
-        m.channels[i].gamma = 1.0;
-        m.channels[i].base_offset = 1.0 / 64.0;
-        m.channels[i].alternate_offset = 1.0 / 64.0;
-    }
-    m.alternate_hdr_headroom = 1.3;
-    m.use_base_color_space = true;
-    m
+    let channels = [12, 13, 11].map(|max| {
+        ultrahdr_core::GainMapChannel::new(
+            zenpixels::SignedFraction::ZERO,
+            zenpixels::SignedFraction::try_new(max, 10).unwrap(),
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ONE_64TH,
+            zenpixels::SignedFraction::ONE_64TH,
+        )
+        .unwrap()
+    });
+    GainMapMetadata::new(
+        zenpixels::GainMapChannels::PerChannel(channels),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::try_new(13, 10).unwrap(),
+        zenpixels::GainMapColorSpace::Base,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -93,17 +99,13 @@ fn rgb_gainmap_decodes_three_channels() {
 
 /// Single-channel ISO 21496-1 metadata (all channels identical).
 fn luma_metadata() -> GainMapMetadata {
-    let mut m = GainMapMetadata::default();
-    for ch in &mut m.channels {
-        ch.min = 0.0;
-        ch.max = 1.3;
-        ch.gamma = 1.0;
-        ch.base_offset = 1.0 / 64.0;
-        ch.alternate_offset = 1.0 / 64.0;
-    }
-    m.alternate_hdr_headroom = 1.3;
-    m.use_base_color_space = true;
-    m
+    GainMapMetadata::new(
+        zenpixels::GainMapChannels::Shared(rgb_metadata().channel(1)),
+        zenpixels::UnsignedFraction::ZERO,
+        zenpixels::UnsignedFraction::try_new(13, 10).unwrap(),
+        zenpixels::GainMapColorSpace::Base,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -175,7 +177,7 @@ fn rgb_gainmap_encodes_from_raw_multichannel_map() {
         hdr_px,
         bw,
         bh,
-        PixelFormat::RgbaF32,
+        PixelFormat::RGBAF32,
         ColorPrimaries::Bt709,
         TransferFunction::Linear,
     )
@@ -200,5 +202,68 @@ fn rgb_gainmap_encodes_from_raw_multichannel_map() {
     assert!(
         back.data.as_chunks::<3>().0.iter().any(|px| px[0] != px[1]),
         "encoded map lost its chroma"
+    );
+}
+
+#[test]
+fn iso_gainmap_jpeg_components_are_independent_of_wire_record_count() {
+    use ultrahdr_rs::{GainMapEncodingFormat, encode_ultrahdr_with_format};
+
+    let base = mint_jpeg(8, 8, PixelLayout::Rgb8Srgb, &[128; 8 * 8 * 3], 24);
+    let rgb = mint_jpeg(8, 8, PixelLayout::Rgb8Srgb, &[17, 130, 238].repeat(64), 24);
+    let gray = mint_jpeg(8, 8, PixelLayout::Gray8Srgb, &[127; 64], 8);
+    for (jpeg, channels) in [(&gray, 1), (&rgb, 3)] {
+        for (meta, records) in [(luma_metadata(), 1), (rgb_metadata(), 3)] {
+            let image = encode_ultrahdr_with_format(
+                &base,
+                jpeg,
+                &meta,
+                ColorPrimaries::Bt709,
+                GainMapEncodingFormat::Iso21496,
+            )
+            .unwrap();
+            let decoder = Decoder::new(&image).unwrap();
+            assert_eq!(
+                if decoder.metadata().unwrap().channels().is_multichannel() {
+                    3
+                } else {
+                    1
+                },
+                records
+            );
+            let map = decoder.decode_gainmap().unwrap();
+            assert_eq!(map.channels, channels);
+            assert_eq!(map.data.len(), 64 * usize::from(channels));
+        }
+    }
+}
+
+#[test]
+fn alternate_space_metadata_requires_iso_only() {
+    use ultrahdr_rs::{Error, GainMapEncodingFormat, encode_ultrahdr_with_format};
+
+    let base = mint_jpeg(8, 8, PixelLayout::Rgb8Srgb, &[128; 8 * 8 * 3], 24);
+    let map = mint_jpeg(8, 8, PixelLayout::Gray8Srgb, &[127; 64], 8);
+    let original = luma_metadata();
+    let meta = GainMapMetadata::new(
+        original.channels().clone(),
+        original.base_hdr_headroom(),
+        original.alternate_hdr_headroom(),
+        zenpixels::GainMapColorSpace::Alternate,
+    )
+    .unwrap();
+    let encode =
+        |format| encode_ultrahdr_with_format(&base, &map, &meta, ColorPrimaries::Bt709, format);
+    for format in [GainMapEncodingFormat::Xmp, GainMapEncodingFormat::Both] {
+        assert!(matches!(
+            encode(format).unwrap_err().error(),
+            Error::XmpParse(_)
+        ));
+    }
+    let image = encode(GainMapEncodingFormat::Iso21496).unwrap();
+    let decoder = Decoder::new(&image).unwrap();
+    assert_eq!(
+        decoder.metadata().unwrap().application_space(),
+        zenpixels::GainMapColorSpace::Alternate
     );
 }

@@ -12,7 +12,7 @@ use std::borrow::Cow;
 
 use zencodec::Cicp;
 use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
-use zenpixels::PixelDescriptor;
+use zenpixels::PixelFormat;
 
 use ultrahdr_rs::codec::UltraHdrDecoderConfig;
 
@@ -52,7 +52,7 @@ fn output_info_native_format_is_rgb8() {
     let info = config.job().output_info(TEST_ULTRAHDR).unwrap();
     assert_eq!(
         info.native_format,
-        PixelDescriptor::RGB8_SRGB,
+        PixelFormat::RGB8_SRGB,
         "default native format should be RGB8"
     );
 }
@@ -175,11 +175,11 @@ fn probe_gain_map_metadata_has_valid_values() {
         .info()
         .expect("gain map info should be present");
     // channel max values should be positive (log2 domain of max_content_boost > 1.0)
-    for ch in &gm_info.params.channels {
+    for ch in (0..3).map(|i| gm_info.params.channel(i)) {
         assert!(
-            ch.max > 0.0,
+            ch.max_gain_stops().to_f64() > 0.0,
             "channel max should be positive (log2 of boost > 1.0), got {}",
-            ch.max
+            ch.max_gain_stops().to_f64()
         );
     }
 }
@@ -257,7 +257,7 @@ fn decode_rgba8_has_alpha() {
     let config = UltraHdrDecoderConfig;
     let output = config
         .job()
-        .decoder(Cow::Borrowed(TEST_ULTRAHDR), &[PixelDescriptor::RGBA8_SRGB])
+        .decoder(Cow::Borrowed(TEST_ULTRAHDR), &[PixelFormat::RGBA8_SRGB])
         .unwrap()
         .decode()
         .unwrap();

@@ -25,14 +25,14 @@ fn test_extracts_metadata() {
     // log2 domain: max >= 0.0 means at least 1× boost (non-negative); real UltraHDR
     // content has positive headroom.
     assert!(
-        meta.channels[0].max > 0.0,
+        meta.channel(0).max_gain_stops().to_f64() > 0.0,
         "Max boost (log2) should be > 0, got {}",
-        meta.channels[0].max
+        meta.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        meta.alternate_hdr_headroom > 0.0,
+        meta.alternate_hdr_headroom().to_f64() > 0.0,
         "HDR headroom (log2) should be > 0, got {}",
-        meta.alternate_hdr_headroom
+        meta.alternate_hdr_headroom().to_f64()
     );
 }
 
@@ -45,12 +45,12 @@ fn test_decode_sdr() {
     assert!(sdr.width() > 0, "Width should be positive");
     assert!(sdr.height() > 0, "Height should be positive");
     assert_eq!(
-        sdr.descriptor().pixel_format(),
-        PixelFormat::Rgba8,
+        sdr.format().layout(),
+        PixelFormat::RGBA8,
         "SDR should be RGBA8"
     );
     assert_eq!(
-        sdr.as_slice().as_strided_bytes().len(),
+        sdr.as_strided().unwrap().0.len(),
         (sdr.width() * sdr.height() * 4) as usize,
         "Data size should match dimensions"
     );
@@ -116,10 +116,10 @@ fn test_decode_hdr_4x_boost() {
     assert!(hdr.width() > 0);
     assert!(hdr.height() > 0);
     assert_eq!(
-        hdr.descriptor().pixel_format(),
-        PixelFormat::RgbaF32,
+        hdr.format().layout(),
+        PixelFormat::RGBAF32,
         "HDR output should be linear float RGBA, got {:?}",
-        hdr.descriptor().pixel_format()
+        hdr.format().layout()
     );
 }
 
@@ -193,28 +193,28 @@ fn test_metadata_value_ranges() {
     let metadata = decoder.metadata().unwrap();
 
     // Check all channels
-    for (i, ch) in metadata.channels.iter().enumerate() {
+    for (i, ch) in (0..3).map(|i| metadata.channel(i)).enumerate() {
         assert!(
-            ch.max >= ch.min,
+            ch.max_gain_stops().to_f64() >= ch.min_gain_stops().to_f64(),
             "max_content_boost[{}] should be >= min_content_boost[{}]",
             i,
             i
         );
-        assert!(ch.gamma > 0.0, "gamma[{}] should be positive", i);
+        assert!(ch.gamma().to_f64() > 0.0, "gamma[{}] should be positive", i);
         assert!(
-            ch.base_offset >= 0.0,
+            ch.base_offset().to_f64() >= 0.0,
             "offset_sdr[{}] should be non-negative",
             i
         );
         assert!(
-            ch.alternate_offset >= 0.0,
+            ch.alternate_offset().to_f64() >= 0.0,
             "offset_hdr[{}] should be non-negative",
             i
         );
     }
 
     assert!(
-        metadata.alternate_hdr_headroom >= metadata.base_hdr_headroom,
+        metadata.alternate_hdr_headroom().to_f64() >= metadata.base_hdr_headroom().to_f64(),
         "hdr_capacity_max should be >= hdr_capacity_min"
     );
 }
@@ -225,10 +225,21 @@ fn test_pixel_values_valid() {
     let decoder = Decoder::new(TEST_ULTRAHDR).unwrap();
     let sdr = decoder.decode_sdr().unwrap();
 
-    // Check first few pixels are valid RGBA
-    for chunk in sdr.as_slice().as_strided_bytes().chunks(4).take(100) {
-        assert_eq!(chunk.len(), 4, "Each pixel should be 4 bytes");
-        // Alpha should typically be 255 for opaque images
+    let hdr = decoder.decode_hdr(4.0).unwrap();
+    let sdr_view = sdr.as_view();
+    let hdr_view = hdr.as_view();
+    for y in 0..sdr.height() {
+        for rgb in sdr_view.row(y).as_chunks::<4>().0 {
+            assert_eq!(rgb[3], 255, "JPEG SDR alpha at row {y}");
+        }
+        for rgb in hdr_view.row_as::<f32>(y).unwrap().as_chunks::<4>().0 {
+            assert_eq!(
+                rgb[3].to_bits(),
+                1.0_f32.to_bits(),
+                "JPEG HDR alpha at row {y}"
+            );
+            assert!(rgb[..3].iter().all(|sample| sample.is_finite()));
+        }
     }
 }
 

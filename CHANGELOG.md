@@ -1,18 +1,44 @@
 # Changelog
 
+[![commits since latest release](https://img.shields.io/github/commits-since/imazen/ultrahdr/latest?style=flat-square)](https://github.com/imazen/ultrahdr/releases)
+
 ## [Unreleased]
+
+- Migrate the WASI smoke caller to checked gain-map constructors while preserving its three channels and exact values; keep the no-std float extension import warning-free on Windows ARM.
 
 ### QUEUED BREAKING CHANGES
 
-None.
+- ultrahdr-core: integrate zenpixels/zenpixels-convert 0.6 with the matching
+  zencodec 0.2 / zenmeta 0.1 cohort. Existing pixel and gain-map aliases now
+  refer to the 0.6 types; downstream users must align their pixel dependency.
+  Gain-map kernels and rational metadata values are unchanged.
+
+- Migrate the pixel API to zenpixels 0.6. The existing Ultra HDR type names
+  refer to `PixelBuf`, `PixelView`, `PixelViewMut`, `SampleLayout`,
+  `Primaries`, and `Transfer`. Buffer access uses views and image specs,
+  HLG carries a mode, and content-light measurement is exposed as
+  `measure_cll` with an explicit diffuse-white anchor and optional HLG rendering.
 
 ### Fixed
+
+- Gain-map reconstruction preserves straight alpha, bypasses gains and offsets at
+  the base endpoint, uses a negative weight for HDR bases, and applies each RGB
+  parameter record to mono-map samples independently. Row and streaming decoders
+  also accept explicit linear RGBA rows.
+- Ultra HDR JPEG uses valid secondary ISO metadata when available and retains its
+  exact wire records. ISO map storage follows JPEG components. Metadata writers
+  propagate ISO and XMP encoding failures.
 
 - Fix Rust 1.100.0 Clippy `needless_range_loop` lints in `ultrahdr-core` and `ultrahdr-rs` tests.
 - Add `CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined` to the `metadata-policy-i686` CI job.
 - Keep the existing infallible pixel clone helper compatible with fallible full-image copying in the next pixel cohort.
 
 ### Changed
+
+- Use the zenpixels 0.5 Phase 3 revision with zencodec 0.3 and zenmeta 0.2.
+  Native MaxRGB and BT.2020 luminance are separate CLL reductions.
+
+- Pin zenjpeg `0714703d` in the workspace and standalone fuzz graph so both use the Phase 3 zencodec and zenmeta family.
 
 - Upgrade `archmage` and `magetypes` to `0.9.33` (including `fuzz/Cargo.lock`).
 - Bump `enough` (`0.4.5`), `thiserror` (`2.0.21`), and `zenutils-apidoc` (`0.1.1`), refresh `fuzz/` and `apidoc/` lockfiles, and regenerate `docs/public-api/` snapshots.
@@ -32,7 +58,15 @@ own section below.
 
 ## ultrahdr-core
 
-### [Unreleased]
+## [0.7.0] - 2026-12-09
+
+- Align the public pixel and gain-map types with zenpixels 0.6. Core uses
+  zenpixels-convert 0.6.1, zentone 0.2, zencodec 0.2, zenmeta 0.1, and
+  the optional zenresize 0.4 from crates.io.
+- Keep the legacy gain-map APIs and the declared quantization grid, with
+  shared pixel metadata, tone curves, and ISO and Apple metadata helpers.
+- Preserve cooperative cancellation and typed errors across conversion and
+  metadata operations.
 
 ### Dependency integration
 
@@ -320,6 +354,16 @@ through this section ships together now, including the f16-gating and
 - Split into `ultrahdr-core` (math + metadata, no codec dep) and `ultrahdr` crates (74688c2).
 
 ## ultrahdr-rs
+
+### [0.4.1] - 2026-12-09
+
+- Delegate JPEG container assembly, gain-map JPEG encoding, and XMP parsing
+  to zenjpeg. Expose zenjpeg’s streaming Ultra HDR reader.
+- Preserve zero-bit parity between slab and banded pixel input, along with
+  decoder resource limits and typed cancellation.
+- Use the shared zenpixels 0.6 and zencodec 0.2 types. The workspace keeps
+  its temporary zenjpeg branch dependency until zenjpeg 0.9.0 is published.
+
 
 ### [Unreleased]
 

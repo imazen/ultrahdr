@@ -37,7 +37,7 @@ fn test_wasm_decode_sdr() {
     assert!(sdr.width() > 0, "width should be positive");
     assert!(sdr.height() > 0, "height should be positive");
     assert!(
-        !sdr.as_slice().as_strided_bytes().is_empty(),
+        !sdr.as_strided().unwrap().0.is_empty(),
         "data should not be empty"
     );
 }
@@ -59,7 +59,7 @@ fn test_wasm_decode_hdr() {
     assert!(hdr.width() > 0, "HDR width should be positive");
     assert!(hdr.height() > 0, "HDR height should be positive");
     assert!(
-        !hdr.as_slice().as_strided_bytes().is_empty(),
+        !hdr.as_strided().unwrap().0.is_empty(),
         "HDR data should not be empty"
     );
 }
@@ -70,7 +70,7 @@ fn test_wasm_metadata() {
     let decoder = ultrahdr_rs::Decoder::new(TEST_ULTRAHDR).expect("create decoder");
     let metadata = decoder.metadata().expect("get metadata");
     assert!(
-        metadata.alternate_hdr_headroom > 1.0,
+        metadata.alternate_hdr_headroom().to_f64() > 1.0,
         "HDR capacity should be > 1"
     );
 }
@@ -98,15 +98,15 @@ fn create_small_hdr(width: u32, height: u32) -> ultrahdr_rs::PixelBuffer {
         .flat_map(|p| p.iter().flat_map(|f| f.to_ne_bytes()))
         .collect();
 
-    ultrahdr_rs::PixelBuffer {
+    ultrahdr_rs::pixel_buffer_from_vec(
+        data,
         width,
         height,
-        stride: width * 16,
-        format: ultrahdr_rs::PixelFormat::RgbaF32,
-        gamut: ultrahdr_rs::ColorPrimaries::Bt2020,
-        transfer: ultrahdr_rs::TransferFunction::Linear,
-        data,
-    }
+        ultrahdr_rs::PixelFormat::RGBAF32,
+        ultrahdr_rs::ColorPrimaries::Bt2020,
+        ultrahdr_rs::TransferFunction::Linear,
+    )
+    .expect("create fixture pixel buffer")
 }
 
 /// Create a small test SDR image.
@@ -122,15 +122,15 @@ fn create_small_sdr(width: u32, height: u32) -> ultrahdr_rs::PixelBuffer {
         })
         .collect();
 
-    ultrahdr_rs::PixelBuffer {
+    ultrahdr_rs::pixel_buffer_from_vec(
+        pixels,
         width,
         height,
-        stride: width * 4,
-        format: ultrahdr_rs::PixelFormat::Rgba8,
-        gamut: ultrahdr_rs::ColorPrimaries::Bt709,
-        transfer: ultrahdr_rs::TransferFunction::Srgb,
-        data: pixels,
-    }
+        ultrahdr_rs::PixelFormat::RGBA8,
+        ultrahdr_rs::ColorPrimaries::Bt709,
+        ultrahdr_rs::TransferFunction::Srgb,
+    )
+    .expect("create fixture pixel buffer")
 }
 
 #[wasm_bindgen_test]
@@ -299,7 +299,7 @@ fn test_gainmap_jpeg_extraction_workaround() {
     );
 
     // Get metadata (this also doesn't decode pixels)
-    let metadata = decoder.metadata().expect("get metadata");
+    decoder.metadata().expect("get metadata");
 
     // Now we could re-encode using set_existing_gainmap_jpeg() to bypass decode/re-encode
     // This is the workaround used by zenimage-web for browser WASM
@@ -328,8 +328,9 @@ fn test_roundtrip_with_raw_jpeg_passthrough() {
 
     // Create HDR image from SDR (simple: just scale up for test)
     let hdr_data: Vec<u8> = sdr
-        .data
-        .chunks(4)
+        .as_view()
+        .rows()
+        .flat_map(|row| row.chunks_exact(4))
         .flat_map(|rgba| {
             let r = (rgba[0] as f32 / 255.0 * 1.5).to_ne_bytes();
             let g = (rgba[1] as f32 / 255.0 * 1.5).to_ne_bytes();
@@ -339,15 +340,15 @@ fn test_roundtrip_with_raw_jpeg_passthrough() {
         })
         .collect();
 
-    let hdr = ultrahdr_rs::PixelBuffer {
-        width: sdr.width(),
-        height: sdr.height(),
-        stride: sdr.width() * 16,
-        format: ultrahdr_rs::PixelFormat::RgbaF32,
-        gamut: ultrahdr_rs::ColorPrimaries::Bt709,
-        transfer: ultrahdr_rs::TransferFunction::Linear,
-        data: hdr_data,
-    };
+    let hdr = ultrahdr_rs::pixel_buffer_from_vec(
+        hdr_data,
+        sdr.width(),
+        sdr.height(),
+        ultrahdr_rs::PixelFormat::RGBAF32,
+        ultrahdr_rs::ColorPrimaries::Bt709,
+        ultrahdr_rs::TransferFunction::Linear,
+    )
+    .expect("create HDR fixture pixel buffer");
 
     // Re-encode using raw JPEG passthrough (bypasses grayscale encode too)
     let result = ultrahdr_rs::Encoder::new()

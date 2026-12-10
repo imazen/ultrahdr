@@ -27,7 +27,7 @@ exclude = [
 
 [dependencies]
 # Private implementation; shared types remain owned by zencodec.
-zenmeta = { version = "0.1.0", default-features = false }
+zenmeta = { version = "0.1.0", default-features = false, features = ["xmp", "gainmap"] }
 # Core gain map math and metadata
 ultrahdr-core = { workspace = true }
 
@@ -53,16 +53,14 @@ enough = { workspace = true }
 # Testing (WASM-compatible)
 fast-ssim2 = { workspace = true }
 # zencodec conformance harness (`tests/sansio.rs`, feature `zencodec`).
-zencodec-testkit = ">=0.1.0, <0.3.0"
+zencodec-testkit = "0.2.0"
 
 # `tests/fuzz_regression.rs` — replays the committed `fuzz/regression/` seeds
 # through every fuzz-target entry point on the stable toolchain. Three of the
 # seven targets parse in sibling crates (`zenjpeg::container::{xmp,mpf}`,
 # `zencodec::gainmap`), so the harness needs them to reach those entry points;
-# the fuzz crate declares the same set. `ci.yml` strips `ultrahdr-rs` (and the
-# `zenjpeg` workspace dependency) from the workspace for its sibling-free jobs,
-# so these are only built by `fuzz.yml`'s regression job, which clones
-# `../zentone` and `../zenjpeg` first.
+# the fuzz crate declares the same set. The core-only CI jobs strip
+# ultrahdr-rs and its zenjpeg dependency before building the workspace.
 zenutils-fuzz = "0.1.0"
 zenjpeg = { workspace = true }
 zencodec = { workspace = true }
@@ -72,7 +70,7 @@ zencodec = { workspace = true }
 wasm-bindgen = "0.2.127"
 wasm-bindgen-test = "0.3.77"
 console_error_panic_hook = "0.1.7"
-getrandom = { version = "0.3.4", features = ["wasm_js"] }
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
 
 # Native-only testing (these don't compile for WASM)
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -117,7 +115,7 @@ tonemap-bt2446a = ["ultrahdr-core/tonemap-bt2446a"]
 # this in the Gain Map Interop workflow where `ultrahdr_app` is installed.
 # The caller (CI) decides whether to run these — no runtime "silent skip".
 __pixel-parity = []
-zencodec = ["dep:zenpixels"]  # zencodec trait integration (zencodec itself is already unconditional)
+zencodec = []  # Enable the zencodec trait adapter.
 # Soft-removed `ffi-tests` (libultrahdr C++ parity tests against the imazen
 # fork at `imazen/libultrahdr-rs`). The optional `libultrahdr_rs` dep and the
 # `tests/parity_libultrahdr.rs` harness were removed in commit `bc0e12f4`;
@@ -139,5 +137,4 @@ workspace = true
 
 [dependencies.zenpixels]
 workspace = true
-optional = true
 

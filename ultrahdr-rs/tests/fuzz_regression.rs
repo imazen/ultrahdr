@@ -20,7 +20,7 @@
 //! | `parse_jpeg_segments` | `ultrahdr_rs::jpeg::parse_jpeg_segments`, `ultrahdr_rs::container::scan_segments` |
 //! | `parse_xmp` | `zenjpeg::container::xmp::{parse_xmp, parse_xmp_full}` |
 //! | `parse_mpf` | `zenjpeg::container::mpf::{parse_mpf, parse_mpf_segment}` |
-//! | `parse_iso21496` | `zencodec::gainmap::parse_iso21496_fmt` (all three formats) |
+//! | `parse_iso21496` | `ultrahdr_core::parse_iso21496_fmt` (all three formats) |
 //! | `apply_gainmap` | `ultrahdr_core::gainmap::apply::apply_gainmap` |
 //! | `tonemap` | `ultrahdr_core::color::{tonemap, transfer}` |
 //!
@@ -119,10 +119,10 @@ fn run_parse_mpf(data: &[u8]) {
 
 /// Mirror of `fuzz/fuzz_targets/parse_iso21496.rs`.
 fn run_parse_iso21496(data: &[u8]) {
-    let _ = zencodec::gainmap::parse_iso21496_fmt(data, zencodec::Iso21496Format::AvifTmap);
-    let _ = zencodec::gainmap::parse_iso21496_fmt(data, zencodec::Iso21496Format::JxlJhgm);
+    let _ = ultrahdr_core::parse_iso21496_fmt(data, ultrahdr_core::Iso21496Format::AvifTmap);
+    let _ = ultrahdr_core::parse_iso21496_fmt(data, ultrahdr_core::Iso21496Format::JxlJhgm);
     let _ =
-        zencodec::gainmap::parse_iso21496_fmt(data, zencodec::Iso21496Format::JpegApp2BodyWithUrn);
+        ultrahdr_core::parse_iso21496_fmt(data, ultrahdr_core::Iso21496Format::JpegApp2BodyWithUrn);
 }
 
 /// Mirror of `fuzz/fuzz_targets/apply_gainmap.rs` — parameter decoding included,
@@ -142,25 +142,37 @@ fn run_apply_gainmap(data: &[u8]) {
         return;
     }
 
-    let ch = ultrahdr_core::GainMapChannel {
-        max: (data[12] as f64 - 128.0) / 32.0,
-        min: (data[13] as f64 - 128.0) / 32.0,
-        gamma: (data[14] as f64) / 128.0 + 0.01,
-        base_offset: (data[15] as f64) / 255.0,
-        alternate_offset: (data[16] as f64) / 255.0,
+    let Some(ch) = ultrahdr_core::GainMapChannel::new(
+        zenpixels::SignedFraction::try_new(i32::from(data[13]) - 128, 32).unwrap(),
+        zenpixels::SignedFraction::try_new(i32::from(data[12]) - 128, 32).unwrap(),
+        zenpixels::UnsignedFraction::try_new(u32::from(data[14]) * 25 + 32, 3200).unwrap(),
+        zenpixels::SignedFraction::try_new(i32::from(data[15]), 255).unwrap(),
+        zenpixels::SignedFraction::try_new(i32::from(data[16]), 255).unwrap(),
+    ) else {
+        return;
     };
-    // `GainMapMetadata` is `#[non_exhaustive]`, so it cannot be built with a
-    // struct expression from outside its crate — default-then-assign, exactly
-    // as `fuzz/fuzz_targets/apply_gainmap.rs` does.
-    let mut metadata = ultrahdr_core::GainMapMetadata::default();
-    metadata.channels = [ch; 3];
-    metadata.base_hdr_headroom = (data[17] as f64 - 128.0) / 32.0;
-    metadata.alternate_hdr_headroom = (data[18] as f64 - 128.0) / 32.0;
+    // Negative headrooms, reversed gain bounds, equal headrooms and conflicting
+    // direction flags are now rejected at the canonical type boundary.
+    let (Some(base), Some(alt)) = (data[17].checked_sub(128), data[18].checked_sub(128)) else {
+        return;
+    };
+    let space = if data[22] & 1 != 0 {
+        zenpixels::GainMapColorSpace::Base
+    } else {
+        zenpixels::GainMapColorSpace::Alternate
+    };
+    let Some(metadata) = ultrahdr_core::GainMapMetadata::new(
+        zenpixels::GainMapChannels::PerChannel([ch; 3]),
+        zenpixels::UnsignedFraction::try_new(u32::from(base), 32).unwrap(),
+        zenpixels::UnsignedFraction::try_new(u32::from(alt), 32).unwrap(),
+        space,
+    )
+    .and_then(|m| m.with_backward_direction(data[22] & 2 != 0)) else {
+        return;
+    };
     let channels = if data[19] & 1 == 0 { 1u8 } else { 3u8 };
     let output_format_idx = data[20] & 1;
     let sdr_format_idx = data[21] % 2;
-    metadata.use_base_color_space = data[22] & 1 != 0;
-    metadata.backward_direction = data[22] & 2 != 0;
 
     let output_format = if output_format_idx == 0 {
         ultrahdr_core::gainmap::apply::HdrOutputFormat::LinearFloat
@@ -169,9 +181,9 @@ fn run_apply_gainmap(data: &[u8]) {
     };
 
     let sdr_format = if sdr_format_idx == 0 {
-        ultrahdr_core::PixelFormat::Rgba8
+        ultrahdr_core::PixelFormat::RGBA8
     } else {
-        ultrahdr_core::PixelFormat::Rgb8
+        ultrahdr_core::PixelFormat::RGB8
     };
 
     let pixel_data_start = 24;
@@ -240,6 +252,7 @@ fn run_tonemap_arm(op: u8, remaining: &[u8]) {
             if !x.is_finite() || !y.is_finite() {
                 return;
             }
+            #[allow(deprecated)] // Replay the compatibility entry point exercised by this corpus.
             let _ = ultrahdr_core::color::tonemap::reinhard_extended(x, y.abs().max(0.001));
             let _ = ultrahdr_core::color::tonemap::filmic_narkowicz(x);
             let _ = ultrahdr_core::color::tonemap::bt2390_tonemap(x, y.abs().max(1.0), 100.0);
@@ -324,9 +337,9 @@ fn run_tonemap_arm(op: u8, remaining: &[u8]) {
             let height = remaining[1].clamp(1, 16) as u32;
             // `fmt_idx == 0` in the fuzz target, where `fmt_idx = remaining[2] % 2`.
             let format = if remaining[2].is_multiple_of(2) {
-                ultrahdr_core::PixelFormat::RgbaF32
+                ultrahdr_core::PixelFormat::RGBAF32
             } else {
-                ultrahdr_core::PixelFormat::Rgba8
+                ultrahdr_core::PixelFormat::RGBA8
             };
             let gamut = match remaining[3] % 3 {
                 0 => ultrahdr_core::ColorPrimaries::Bt709,
@@ -337,7 +350,7 @@ fn run_tonemap_arm(op: u8, remaining: &[u8]) {
                 0 => ultrahdr_core::TransferFunction::Srgb,
                 1 => ultrahdr_core::TransferFunction::Linear,
                 2 => ultrahdr_core::TransferFunction::Pq,
-                _ => ultrahdr_core::TransferFunction::Hlg,
+                _ => ultrahdr_core::TransferFunction::Hlg(zenpixels::HlgMode::Scene),
             };
 
             let pixel_start = 5;
@@ -348,7 +361,7 @@ fn run_tonemap_arm(op: u8, remaining: &[u8]) {
             }
 
             let mut pixel_data = remaining[pixel_start..pixel_start + needed].to_vec();
-            if format == ultrahdr_core::PixelFormat::RgbaF32 {
+            if format == ultrahdr_core::PixelFormat::RGBAF32 {
                 for chunk in pixel_data.as_chunks_mut::<4>().0 {
                     let val = f32::from_le_bytes(*chunk);
                     let clamped = if val.is_finite() {

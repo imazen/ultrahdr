@@ -57,18 +57,7 @@ fn stub_jpeg() -> Vec<u8> {
 }
 
 fn test_metadata() -> GainMapMetadata {
-    let mut m = GainMapMetadata::default();
-    for ch in &mut m.channels {
-        ch.max = 2.0;
-        ch.min = 0.0;
-        ch.gamma = 1.0;
-        ch.base_offset = 1.0 / 64.0;
-        ch.alternate_offset = 1.0 / 64.0;
-    }
-    m.base_hdr_headroom = 0.0;
-    m.alternate_hdr_headroom = 2.0;
-    m.use_base_color_space = true;
-    m
+    GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap()
 }
 
 // ============================================================================
@@ -168,17 +157,7 @@ fn test_encode_ultrahdr_has_icc() {
 fn test_encode_ultrahdr_metadata_preserved() {
     let base = stub_jpeg();
     let gainmap = stub_jpeg();
-    let mut metadata = GainMapMetadata::default();
-    for ch in &mut metadata.channels {
-        ch.max = 3.0;
-        ch.min = 0.0;
-        ch.gamma = 1.0;
-        ch.base_offset = 1.0 / 64.0;
-        ch.alternate_offset = 1.0 / 64.0;
-    }
-    metadata.base_hdr_headroom = 0.0;
-    metadata.alternate_hdr_headroom = 3.0;
-    metadata.use_base_color_space = true;
+    let metadata = GainMapMetadata::sdr_to_hdr_stops(3.0).unwrap();
 
     let encoded = encode_ultrahdr(&base, &gainmap, &metadata, ColorPrimaries::Bt709).unwrap();
     let decoder = Decoder::new(&encoded).unwrap();
@@ -186,14 +165,14 @@ fn test_encode_ultrahdr_metadata_preserved() {
 
     // gain_map_max roundtrips through XMP (log2 domain)
     assert!(
-        (parsed.channels[0].max - 3.0).abs() < 0.1,
+        (parsed.channel(0).max_gain_stops().to_f64() - 3.0).abs() < 0.1,
         "gain_map_max should roundtrip: got {}",
-        parsed.channels[0].max
+        parsed.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        (parsed.alternate_hdr_headroom - 3.0).abs() < 0.1,
+        (parsed.alternate_hdr_headroom().to_f64() - 3.0).abs() < 0.1,
         "alternate_hdr_headroom should roundtrip: got {}",
-        parsed.alternate_hdr_headroom
+        parsed.alternate_hdr_headroom().to_f64()
     );
 }
 
@@ -305,11 +284,16 @@ fn privacy_filter_preserves_scans_parameters_and_both_image_boundaries() {
     assert!(!output.windows(7).any(|w| w == b"PRIVATE"));
     let decoded = Decoder::new(&output).unwrap();
     let actual = decoded.metadata().unwrap();
-    for (a, b) in actual.channels.iter().zip(metadata.channels.iter()) {
-        assert!((a.max - b.max).abs() < 1e-6);
-        assert!((a.gamma - b.gamma).abs() < 1e-6);
+    for i in 0..3 {
+        let (a, b) = (actual.channel(i), metadata.channel(i));
+        assert!((a.max_gain_stops().to_f64() - b.max_gain_stops().to_f64()).abs() < 1e-6);
+        assert!((a.gamma().to_f64() - b.gamma().to_f64()).abs() < 1e-6);
     }
-    assert!((actual.alternate_hdr_headroom - metadata.alternate_hdr_headroom).abs() < 1e-6);
+    assert!(
+        (actual.alternate_hdr_headroom().to_f64() - metadata.alternate_hdr_headroom().to_f64())
+            .abs()
+            < 1e-6
+    );
     let scans = |bytes: &[u8]| -> Vec<u8> {
         marker::iter(bytes)
             .filter(|s| s.kind == MarkerKind::Sos)
@@ -322,8 +306,8 @@ fn privacy_filter_preserves_scans_parameters_and_both_image_boundaries() {
     let before_hdr = Decoder::new(&baseline).unwrap().decode_hdr(4.0).unwrap();
     let after_hdr = decoded.decode_hdr(4.0).unwrap();
     assert_eq!(
-        before_hdr.as_slice().contiguous_bytes(),
-        after_hdr.as_slice().contiguous_bytes()
+        before_hdr.as_view().to_contiguous_bytes().unwrap(),
+        after_hdr.as_view().to_contiguous_bytes().unwrap()
     );
     assert_eq!(marker::find_jpeg_boundaries(&output).len(), 2);
     // The caller opts into the independent-reader gate. ExifTool must follow

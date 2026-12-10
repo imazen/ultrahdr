@@ -49,24 +49,24 @@ fn test_xmp_roundtrip_metadata_values() {
 
     // Check the primary channel (channel 0) has reasonable values
     assert!(
-        metadata.channels[0].max >= 0.0,
+        metadata.channel(0).max_gain_stops().to_f64() >= 0.0,
         "Max boost should be >= 1.0, got {}",
-        metadata.channels[0].max
+        metadata.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        metadata.channels[0].min >= -1.0,
+        metadata.channel(0).min_gain_stops().to_f64() >= -1.0,
         "Min boost should be >= 0.5, got {}",
-        metadata.channels[0].min
+        metadata.channel(0).min_gain_stops().to_f64()
     );
     assert!(
-        metadata.channels[0].gamma > 0.0,
+        metadata.channel(0).gamma().to_f64() > 0.0,
         "Gamma should be positive, got {}",
-        metadata.channels[0].gamma
+        metadata.channel(0).gamma().to_f64()
     );
     assert!(
-        metadata.alternate_hdr_headroom >= 0.0,
+        metadata.alternate_hdr_headroom().to_f64() >= 0.0,
         "HDR capacity max should be >= 1.0, got {}",
-        metadata.alternate_hdr_headroom
+        metadata.alternate_hdr_headroom().to_f64()
     );
 }
 
@@ -108,9 +108,9 @@ fn test_xmp_log2_encoding() {
 
     // max_content_boost should be around 8.0 or clamped to content
     assert!(
-        metadata.channels[0].max > 0.0,
+        metadata.channel(0).max_gain_stops().to_f64() > 0.0,
         "Max content boost should be > 1.0, got {}",
-        metadata.channels[0].max
+        metadata.channel(0).max_gain_stops().to_f64()
     );
 }
 
@@ -151,42 +151,53 @@ fn test_xmp_container_directory() {
 /// Test ISO metadata serialization round-trip.
 #[test]
 fn test_iso21496_roundtrip() {
-    use zencodec::gainmap::{
+    use ultrahdr_core::{
         parse_iso21496_fmt as parse_iso21496, serialize_iso21496_fmt as serialize_iso21496,
     };
 
     let original = create_test_metadata(4.0);
 
-    let serialized = serialize_iso21496(&original, ultrahdr_rs::Iso21496Format::AvifTmap);
+    let serialized = serialize_iso21496(&original, ultrahdr_rs::Iso21496Format::AvifTmap).unwrap();
     let parsed = parse_iso21496(&serialized, ultrahdr_rs::Iso21496Format::AvifTmap).unwrap();
 
     // Check values match (with tolerance for fraction conversion)
     assert!(
-        (parsed.channels[0].max - original.channels[0].max).abs() < 0.01,
+        (parsed.channel(0).max_gain_stops().to_f64()
+            - original.channel(0).max_gain_stops().to_f64())
+        .abs()
+            < 0.01,
         "Max boost mismatch: {} vs {}",
-        parsed.channels[0].max,
-        original.channels[0].max
+        parsed.channel(0).max_gain_stops().to_f64(),
+        original.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        (parsed.channels[0].min - original.channels[0].min).abs() < 0.01,
+        (parsed.channel(0).min_gain_stops().to_f64()
+            - original.channel(0).min_gain_stops().to_f64())
+        .abs()
+            < 0.01,
         "Min boost mismatch: {} vs {}",
-        parsed.channels[0].min,
-        original.channels[0].min
+        parsed.channel(0).min_gain_stops().to_f64(),
+        original.channel(0).min_gain_stops().to_f64()
     );
     assert!(
-        (parsed.channels[0].gamma - original.channels[0].gamma).abs() < 0.01,
+        (parsed.channel(0).gamma().to_f64() - original.channel(0).gamma().to_f64()).abs() < 0.01,
         "Gamma mismatch"
     );
     assert!(
-        (parsed.channels[0].base_offset - original.channels[0].base_offset).abs() < 0.001,
+        (parsed.channel(0).base_offset().to_f64() - original.channel(0).base_offset().to_f64())
+            .abs()
+            < 0.001,
         "Offset SDR mismatch"
     );
     assert!(
-        (parsed.alternate_hdr_headroom - original.alternate_hdr_headroom).abs() < 0.01,
+        (parsed.alternate_hdr_headroom().to_f64() - original.alternate_hdr_headroom().to_f64())
+            .abs()
+            < 0.01,
         "HDR capacity max mismatch"
     );
     assert_eq!(
-        parsed.use_base_color_space, original.use_base_color_space,
+        parsed.application_space(),
+        original.application_space(),
         "use_base_color_space mismatch"
     );
 }
@@ -194,10 +205,10 @@ fn test_iso21496_roundtrip() {
 /// Test ISO metadata version byte.
 #[test]
 fn test_iso21496_version() {
-    use zencodec::gainmap::serialize_iso21496_fmt as serialize_iso21496;
+    use ultrahdr_core::serialize_iso21496_fmt as serialize_iso21496;
 
     let metadata = create_test_metadata(2.0);
-    let serialized = serialize_iso21496(&metadata, ultrahdr_rs::Iso21496Format::AvifTmap);
+    let serialized = serialize_iso21496(&metadata, ultrahdr_rs::Iso21496Format::AvifTmap).unwrap();
 
     // First byte should be version 0 (AVIF tmap format includes version prefix)
     assert_eq!(serialized[0], 0);
@@ -206,22 +217,12 @@ fn test_iso21496_version() {
 /// Test ISO metadata flags byte.
 #[test]
 fn test_iso21496_flags() {
-    use zencodec::gainmap::serialize_iso21496_fmt as serialize_iso21496;
+    use ultrahdr_core::serialize_iso21496_fmt as serialize_iso21496;
 
     // Single-channel, use base color space
-    let mut metadata = GainMapMetadata::default();
-    for ch in &mut metadata.channels {
-        ch.max = 2.0;
-        ch.min = 0.0;
-        ch.gamma = 1.0;
-        ch.base_offset = 0.015625;
-        ch.alternate_offset = 0.015625;
-    }
-    metadata.base_hdr_headroom = 0.0;
-    metadata.alternate_hdr_headroom = 2.0;
-    metadata.use_base_color_space = true;
+    let metadata = GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
 
-    let serialized = serialize_iso21496(&metadata, ultrahdr_rs::Iso21496Format::AvifTmap);
+    let serialized = serialize_iso21496(&metadata, ultrahdr_rs::Iso21496Format::AvifTmap).unwrap();
 
     // ISO 21496-1 wire format: version(1) + minimum_version(2) + writer_version(2) + flags(1)
     // Flags byte is at offset 5
@@ -243,33 +244,37 @@ fn test_iso21496_flags() {
 /// Test ISO metadata handles extreme values.
 #[test]
 fn test_iso21496_extreme_values() {
-    use zencodec::gainmap::{
+    use ultrahdr_core::{
         parse_iso21496_fmt as parse_iso21496, serialize_iso21496_fmt as serialize_iso21496,
     };
 
-    let mut metadata = GainMapMetadata::default();
-    for ch in &mut metadata.channels {
-        ch.max = 6.644; // log2(100) — very high boost
-        ch.min = -3.322; // log2(0.1) — very low
-        ch.gamma = 2.2;
-        ch.base_offset = 0.001;
-        ch.alternate_offset = 0.001;
-    }
-    metadata.base_hdr_headroom = 0.5;
-    metadata.alternate_hdr_headroom = 6.644; // log2(100)
-    metadata.use_base_color_space = false;
+    let ch = ultrahdr_core::GainMapChannel::new(
+        zenpixels::SignedFraction::try_new(-3322, 1000).unwrap(),
+        zenpixels::SignedFraction::try_new(6644, 1000).unwrap(),
+        zenpixels::UnsignedFraction::try_new(22, 10).unwrap(),
+        zenpixels::SignedFraction::try_new(1, 1000).unwrap(),
+        zenpixels::SignedFraction::try_new(1, 1000).unwrap(),
+    )
+    .unwrap();
+    let metadata = GainMapMetadata::new(
+        zenpixels::GainMapChannels::Shared(ch),
+        zenpixels::UnsignedFraction::try_new(1, 2).unwrap(),
+        zenpixels::UnsignedFraction::try_new(6644, 1000).unwrap(),
+        zenpixels::GainMapColorSpace::Alternate,
+    )
+    .unwrap();
 
-    let serialized = serialize_iso21496(&metadata, ultrahdr_rs::Iso21496Format::AvifTmap);
+    let serialized = serialize_iso21496(&metadata, ultrahdr_rs::Iso21496Format::AvifTmap).unwrap();
     let parsed = parse_iso21496(&serialized, ultrahdr_rs::Iso21496Format::AvifTmap).unwrap();
 
     // Values should round-trip reasonably (log2 domain)
     assert!(
-        (parsed.channels[0].max - 6.644).abs() < 0.01,
+        (parsed.channel(0).max_gain_stops().to_f64() - 6.644).abs() < 0.01,
         "Extreme max boost should preserve: got {}",
-        parsed.channels[0].max
+        parsed.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        (parsed.channels[0].gamma - 2.2).abs() < 0.1,
+        (parsed.channel(0).gamma().to_f64() - 2.2).abs() < 0.1,
         "Gamma should preserve"
     );
 }
@@ -277,7 +282,7 @@ fn test_iso21496_extreme_values() {
 /// Test ISO metadata rejects invalid data.
 #[test]
 fn test_iso21496_rejects_invalid() {
-    use zencodec::gainmap::parse_iso21496_fmt as parse_iso21496;
+    use ultrahdr_core::parse_iso21496_fmt as parse_iso21496;
 
     // Empty data
     let result = parse_iso21496(&[], ultrahdr_rs::Iso21496Format::AvifTmap);
@@ -431,32 +436,36 @@ fn test_metadata_consistency() {
     let metadata = decoder.metadata().unwrap();
 
     // Log metadata for debugging
-    eprintln!("channels: {:?}", metadata.channels);
+    eprintln!("channels: {:?}", metadata.channels());
     eprintln!(
         "hdr_capacity: min={}, max={}",
-        metadata.base_hdr_headroom, metadata.alternate_hdr_headroom
+        metadata.base_hdr_headroom().to_f64(),
+        metadata.alternate_hdr_headroom().to_f64()
     );
 
     // Verify metadata constraints
     // Note: XMP parsing may set default values that don't perfectly match encoded values
     // The key constraint is that the values are sensible
     assert!(
-        metadata.channels[0].max >= 0.0,
+        metadata.channel(0).max_gain_stops().to_f64() >= 0.0,
         "max_content_boost should be >= 1.0, got {}",
-        metadata.channels[0].max
+        metadata.channel(0).max_gain_stops().to_f64()
     );
     assert!(
-        metadata.alternate_hdr_headroom >= 0.0,
+        metadata.alternate_hdr_headroom().to_f64() >= 0.0,
         "hdr_capacity_max should be >= 1.0, got {}",
-        metadata.alternate_hdr_headroom
+        metadata.alternate_hdr_headroom().to_f64()
     );
-    assert!(metadata.channels[0].gamma > 0.0, "gamma should be positive");
     assert!(
-        metadata.channels[0].base_offset >= 0.0,
+        metadata.channel(0).gamma().to_f64() > 0.0,
+        "gamma should be positive"
+    );
+    assert!(
+        metadata.channel(0).base_offset().to_f64() >= 0.0,
         "offset_sdr should be non-negative"
     );
     assert!(
-        metadata.channels[0].alternate_offset >= 0.0,
+        metadata.channel(0).alternate_offset().to_f64() >= 0.0,
         "offset_hdr should be non-negative"
     );
 }
@@ -478,13 +487,13 @@ fn test_metadata_offsets_nonzero() {
     // Offsets should be non-zero to prevent division by zero during reconstruction
     // The Ultra HDR spec recommends 1/64 = 0.015625
     assert!(
-        metadata.channels[0].base_offset > 0.0,
+        metadata.channel(0).base_offset().to_f64() > 0.0,
         "offset_sdr should be > 0, got {}",
-        metadata.channels[0].base_offset
+        metadata.channel(0).base_offset().to_f64()
     );
     assert!(
-        metadata.channels[0].alternate_offset > 0.0,
+        metadata.channel(0).alternate_offset().to_f64() > 0.0,
         "offset_hdr should be > 0, got {}",
-        metadata.channels[0].alternate_offset
+        metadata.channel(0).alternate_offset().to_f64()
     );
 }

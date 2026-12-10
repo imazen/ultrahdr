@@ -26,12 +26,11 @@ use ultrahdr_rs::{
 const SDR_WHITE_NITS: f32 = 203.0;
 
 /// Read the linear-light RGBA f32 pixel at (x, y) from a decoded
-/// `PixelFormat::RgbaF32` buffer.
+/// `PixelFormat::RGBAF32` buffer.
 fn sample_rgba_f32(buf: &PixelBuffer, x: u32, y: u32) -> [f32; 4] {
-    let slice = buf.as_slice();
-    assert_eq!(slice.descriptor().pixel_format(), PixelFormat::RgbaF32);
-    let stride = slice.stride();
-    let bytes = slice.as_strided_bytes();
+    let slice = buf.as_view();
+    assert_eq!(slice.format().layout(), PixelFormat::RGBAF32);
+    let (bytes, stride) = slice.as_strided().unwrap();
     let idx = y as usize * stride + x as usize * 16;
     let mut px = [0.0f32; 4];
     for (c, v) in px.iter_mut().enumerate() {
@@ -44,9 +43,9 @@ fn sample_rgba_f32(buf: &PixelBuffer, x: u32, y: u32) -> [f32; 4] {
 /// Max linear R value over the whole buffer (peak luminance for the
 /// gray-scale fixtures used here).
 fn peak_linear(buf: &PixelBuffer) -> f32 {
-    let slice = buf.as_slice();
+    let slice = buf.as_view();
     let mut peak = f32::MIN;
-    for y in 0..slice.rows() {
+    for y in 0..slice.height() {
         for x in 0..slice.width() {
             let px = sample_rgba_f32(buf, x, y);
             peak = peak.max(px[0]);
@@ -62,7 +61,7 @@ fn decode_full_boost(bytes: &[u8]) -> PixelBuffer {
     let decoder = Decoder::new(bytes).expect("decode Ultra HDR container");
     let metadata = decoder.metadata().expect("gain map metadata present");
     let display_boost = 2.0f32
-        .powf((metadata.alternate_hdr_headroom as f32).max(0.0))
+        .powf((metadata.alternate_hdr_headroom().to_f64() as f32).max(0.0))
         .max(1.0);
     decoder.decode_hdr(display_boost).expect("decode HDR")
 }
@@ -122,7 +121,7 @@ fn sdr_plus_hdr_ramp_reconstructs_peak() {
         sdr_pixels,
         width,
         64,
-        PixelFormat::Rgba8,
+        PixelFormat::RGBA8,
         ColorPrimaries::Bt709,
         TransferFunction::Srgb,
     )
@@ -201,7 +200,7 @@ fn hdr_only_scene_reconstructs_highlight_and_midtone() {
         data,
         SIZE,
         SIZE,
-        PixelFormat::RgbaF32,
+        PixelFormat::RGBAF32,
         ColorPrimaries::Bt709,
         TransferFunction::Linear,
     )
@@ -255,7 +254,7 @@ fn encoder_default_grid_is_measured_not_configured() {
         let bytes = encoder.encode().expect("encode");
         let decoder = Decoder::new(&bytes).expect("decode container");
         let metadata = decoder.metadata().expect("metadata").clone();
-        (metadata.channels[0].max, bytes)
+        (metadata.channel(0).max_gain_stops().to_f64(), bytes)
     };
 
     // Configured grid: top = log2(10000/203) ≈ 5.62 stops.
