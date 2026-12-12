@@ -43,9 +43,9 @@ wasm-build:
 wasm-build-no-simd:
     RUSTFLAGS="" cargo build --package ultrahdr-core --target wasm32-unknown-unknown --release
 
-# Run WASM tests via wasm-pack
+# Run the Ultra HDR browser integration tests via wasm-pack.
 wasm-test:
-    wasm-pack test --node ultrahdr
+    wasm-pack test --headless --chrome ultrahdr-rs --test wasm
 
 # Check WASM binary size
 wasm-size:

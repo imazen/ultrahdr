@@ -350,7 +350,7 @@ Bit-exact `applyGain` and `applyGainCore` parity against libultrahdr and libavif
 - `tonemap-bt2446a` — exposes `Bt2446A`, `measure_content_light_level`, `measure_peak` and their types. Off by default.
 - `simd` — enables explicit SIMD via `archmage` / `magetypes` (NEON, SSE4, AVX2, AVX-512, WASM SIMD128).
 - `f16` — f16 (IEEE 754 half-precision) pixel support via the `half` crate. Default-off. Enables `RgbaF16`/`RgbF16` input and the `HdrOutputFormat::LinearF16` decode output; without it those formats are rejected with `Error::UnsupportedFormat`.
-- `resize` — high-quality gain map downsampling via `zenresize`.
+- `resize` — compatibility feature that enables the optional `zenresize` dependency. The gain-map kernels use the same resampling with either setting.
 
 `ultrahdr-rs`:
 

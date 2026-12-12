@@ -243,7 +243,8 @@ an existing GitHub release uses the 0.4.1 tag for the July 2026 snapshot.
   error and `into_inner()` to take ownership of it.
 - The old public container and MPF helpers were retired. Use
   `zenjpeg::container` for JPEG framing and `zencodec::gainmap` for shared
-  gain-map contracts.
+  gain-map contracts. `Encoder` no longer implements `UnwindSafe` or
+  `RefUnwindSafe`.
 - Half-precision input and `HdrOutputFormat::LinearF16` require `f16`. The
   `ffi-tests` feature remains a compatibility stub after removal of the FFI
   test binding. The independent tests use the libultrahdr executable.

@@ -71,7 +71,7 @@ zenmeta = { version = "0.1.0", default-features = false, features = ["apple", "g
 # zentone dependency.
 zentone = { version = "0.2.0", default-features = false, features = ["experimental"], optional = true }
 
-# High-quality gain map resampling (optional)
+# Retained optional dependency for the resize feature.
 zenresize = { workspace = true, optional = true }
 
 # Shared gain-map processing and HDR conversion.
@@ -108,6 +108,6 @@ simd = ["archmage", "magetypes"]  # Enable explicit SIMD optimizations
 # with `Error::UnsupportedFormat`), and the `HdrOutputFormat::LinearF16` decode
 # output (8 bytes/pixel, mirrors libultrahdr's `UHDR_IMG_FMT_64bppRGBAHalfFloat`).
 f16 = ["dep:half"]
-resize = ["dep:zenresize"]  # High-quality gain map downsampling via zenresize.
+resize = ["dep:zenresize"]
 # Future: alloc-only support
 # alloc = ["enough/alloc"]
