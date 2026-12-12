@@ -8,7 +8,7 @@
 //! # Crate Structure
 //!
 //! - [`ultrahdr_core`] - Core gain map math and metadata (no codec dependency)
-//! - `ultrahdr` (this crate) - Full encoder/decoder (bring your own JPEG codec)
+//! - `ultrahdr-rs` (this crate) - Full encoder/decoder with the zenjpeg codec
 //!
 //! # Format Overview
 //!

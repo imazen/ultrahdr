@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: ultrahdr-core.txt 307 lines (supported surface) | ultrahdr-core.features.txt 22 added (features: archmage,f16,magetypes,resize,simd,std,tonemap,tonemap-bt2446a) | ultrahdr-core.internal.txt 112 lines (131 hidden + 0 excluded-feature)
+# files: ultrahdr-core.txt 307 lines (supported surface) | ultrahdr-core.features.txt 22 added (features: archmage,f16,magetypes,resize,simd,std,tonemap,tonemap-bt2446a) | ultrahdr-core.internal.txt 115 lines (134 hidden + 0 excluded-feature)
 
 ## summary
 #

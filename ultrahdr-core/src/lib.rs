@@ -11,7 +11,7 @@
 //! (codec-agnostic payload). See issue #8.
 //!
 //! This crate has **no JPEG codec dependency**. For full Ultra HDR encode/decode,
-//! use the `ultrahdr` crate which provides codec integration.
+//! use the `ultrahdr-rs` crate which provides codec integration.
 //!
 //! # BT.2446 Method A
 //!
@@ -25,7 +25,7 @@
 //!
 //! This crate is `no_std` compatible with alloc. Disable default features:
 //! ```toml
-//! ultrahdr-core = { version = "0.6", default-features = false }
+//! ultrahdr-core = { version = "0.7", default-features = false }
 //! ```
 //!
 //! # Cooperative Cancellation

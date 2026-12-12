@@ -71,12 +71,17 @@ doc:
 
 # Check MSRV
 msrv:
-    cargo +1.75 check --workspace
+    cargo +1.92 check -p ultrahdr-core
+    cargo +1.93 check -p ultrahdr-rs
 
 # Test feature permutations
 feature-check:
     cargo test --workspace --all-targets --features simd
     cargo build --package ultrahdr-core --no-default-features
+
+# Check both targets independently of the workspace's std-enabled consumers.
+freestanding-check:
+    cargo check -p ultrahdr-core --no-default-features --target x86_64-unknown-none --target wasm32-unknown-unknown --keep-going
 
 # CI check (runs all CI steps locally)
 ci: fmt-check clippy test feature-check doc
