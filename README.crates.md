@@ -3,138 +3,26 @@
 # <img src="https://raw.githubusercontent.com/imazen/ultrahdr/main/assets/icon.svg" width="32" height="32" align="absmiddle" alt=""> ultrahdr
 
 
-<a href="#license--support">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://www.imazen.io/badges/ultrahdr-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="https://www.imazen.io/badges/ultrahdr-light.svg">
-    <img alt="Imazen Support ultrahdr spec plate" src="https://www.imazen.io/badges/ultrahdr.svg">
-  </picture>
-</a>
 
-`ultrahdr-core` processes gain maps and color for Ultra HDR images. `ultrahdr-rs` uses `zenjpeg` to read and write Ultra HDR JPEGs.
+Read and write Ultra HDR JPEGs in Rust with `ultrahdr-rs`. Standard JPEG viewers show the SDR image, and HDR-capable viewers use the embedded gain map to reconstruct the HDR rendition.
 
-> **Support Tier 3 (Best-Effort) — First-Class Gain Maps Now Live in `zenpixels` / `zencodec`.**
-> Gain maps now have first-class, cross-format support across the zen codec ecosystem via [`zenpixels`](https://github.com/imazen/zenpixels) (`GainMapMetadata`, `PixelBuf`), [`zenpixels-convert`](https://github.com/imazen/zenpixels) (`hdr::Bt2446A`, `hdr::SoftCompress`), and [`zencodec`](https://github.com/imazen/zencodec) (`GainMapRender`, `DecodedGainMap`, `EncodeJob::with_gain_map_pixels`). Going forward, `ultrahdr` will transition to a thin wrapper over those shared APIs. For new projects — especially multi-format HDR workflows — use the `zencodec` + `zenpixels` / `zencodecs` APIs below directly.
-
-## Cross-Format Gain Maps via `zencodec` + `zenpixels` (Recommended)
-
-Every gain-map-capable zen codec speaks the exact same ISO 21496-1 [`zenpixels::GainMapMetadata`] + [`zencodec`] trait contract (and [`zencodecs`](https://github.com/imazen/zenpipe) dispatches across them automatically):
-
-| Format | Crate | Container Carrier | Decode / Reconstruct HDR | Extract & Transcode | Encode |
-|---|---|---|---|---|---|
-| **JPEG UltraHDR** | [`zenjpeg`](https://github.com/imazen/zenjpeg) | MPF + ISO 21496-1 APP2 / XMP | Yes | Yes | Yes |
-| **AVIF** | [`zenavif`](https://github.com/imazen/zenavif) | ISO 21496-1 `tmap` derived item | Yes | Yes | Yes |
-| **JPEG XL** | [`zenjxl`](https://github.com/imazen/zenjxl) | `jhgm` gain-map box | Yes | Yes | Yes |
-| **HEIC / HEIF** | [`heic`](https://github.com/imazen/heic) | ISO 21496-1 `tmap` / Apple HDR | Yes | Yes | Decode-only |
-
-### 1. Decode & Reconstruct HDR (JPEG, AVIF, JXL, or HEIC)
-
-The same `zencodec::GainMapRender` call works across `zenjpeg`, `zenavif`, `zenjxl`, `heic`, and unified `zencodecs::DecodeRequest`:
-
-```rust
-use zencodec::decode::{DecodeJob, Decoder, DecoderConfig};
-use zencodec::GainMapRender;
-
-// Works identically with zenjpeg::JpegDecoderConfig, zenavif::AvifDecoderConfig,
-// zenjxl::JxlDecoderConfig, or heic::HeicDecoderConfig:
-fn decode_hdr_any<C: DecoderConfig>(config: &C, encoded: &[u8]) -> Result<zencodec::decode::DecodeOutput, C::Error> {
-    let info = config.probe_header(encoded)?;
-    let render = if info.gain_map.is_present() {
-        // 4.0x linear display headroom (1.0 = SDR, None = full encoded max headroom)
-        GainMapRender::ReconstructHdr { target_headroom: Some(4.0) }
-    } else {
-        GainMapRender::BaseOnly
-    };
-
-    config
-        .job()
-        .with_gain_map_render(render)
-        .decoder(std::borrow::Cow::Borrowed(encoded), &[])?
-        .decode()
-}
-```
-
-Or with automatic format detection via [`zencodecs`](https://github.com/imazen/zenpipe) (handles JPEG, AVIF, JXL, and HEIC in one call):
-
-```rust
-use zencodec::GainMapRender;
-use zencodecs::DecodeRequest;
-
-let output = DecodeRequest::new(encoded_bytes)
-    .with_gain_map_render(GainMapRender::ReconstructHdr { target_headroom: Some(4.0) })
-    .decode()?;
-```
-
-### 2. Extract & Transcode Gain Maps Across Formats (e.g. HEIC/AVIF/JXL → JPEG or JPEG → AVIF/JXL)
-
-Decode with `GainMapRender::Components` to obtain both the SDR base pixels and the normalized `zencodec::gainmap::DecodedGainMap` (`zenpixels::PixelBuf` + `zenpixels::GainMapMetadata`), then hand it to any `zencodec::encode::EncodeJob` via `with_gain_map_pixels` (or `with_gain_map_encoded` for zero-reencode same-format pass-through):
-
-```rust
-use zencodec::decode::{DecodeJob, Decoder, DecoderConfig};
-use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-use zencodec::gainmap::DecodedGainMap;
-use zencodec::GainMapRender;
-
-fn transcode_with_gain_map<D: DecoderConfig, E: EncoderConfig>(
-    dec_cfg: &D,
-    enc_cfg: &E,
-    input: &[u8],
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    // 1. Decode SDR base + extract normalized gain map (works from HEIC, AVIF, JXL, or JPEG)
-    let decoded = dec_cfg
-        .job()
-        .with_gain_map_render(GainMapRender::Components)
-        .decoder(std::borrow::Cow::Borrowed(input), &[])?
-        .decode()?;
-
-    // 2. Attach gain map pixels + ISO 21496-1 metadata to target encoder (JPEG, AVIF, or JXL)
-    let mut job = enc_cfg.job();
-    if let Some(gm) = decoded.extras::<DecodedGainMap>().cloned() {
-        job = job.with_gain_map_pixels(gm)?;
-    }
-
-    let out = job.encoder()?.encode(decoded.pixels())?;
-    Ok(out.into_vec())
-}
-```
-
-For HDR-to-SDR tone mapping and gamut compression when building gain maps from scratch, use `zenpixels_convert::hdr::{Bt2446A, SoftCompress, LightLevelHistogram}`.
-
-
-Pure-Rust encoder and decoder for [Ultra HDR](https://developer.android.com/media/platform/hdr-image-format) gain map JPEGs. An Ultra HDR file is a normal SDR JPEG with a second JPEG (the gain map) and a small block of metadata stapled onto it; HDR-capable readers reconstruct an HDR image, everything else sees the SDR base. This workspace ships the gain map math (`ultrahdr-core`) and a JPEG-bundled encoder/decoder (`ultrahdr-rs`) built on [zenjpeg](https://github.com/imazen/zenjpeg).
-
-> **Pre-1.0, still being shaped.** Expect renames and re-exports between point releases — for example, `ultrahdr_core::metadata` is being retired in favor of `zenjpeg::container` and `zencodec::gainmap` ([#8](https://github.com/imazen/ultrahdr/issues/8)), and the streaming types are `#[doc(hidden)]` pending removal. Pin patch versions and read `CHANGELOG.md` before upgrading. Semver 0.x rules apply: breaking changes ride a minor bump.
-
-## Acknowledgments
-
-Built on the foundation of the [Ultra HDR Image Format specification](https://developer.android.com/media/platform/hdr-image-format) and the [libultrahdr](https://github.com/google/libultrahdr) reference implementation (BSD-3-Clause) by Dichen Zhang, Ram Mohan and contributors. The gain map math, ISO 21496-1 metadata layout, and most of the algorithm choices follow libultrahdr directly. This Rust port would not exist without that work.
-
-The wire format is also defined by ISO/IEC 21496-1 (Gain map metadata for image conversion), which formalizes the on-disk gain map interchange.
-
-## Crates
-
-| Crate | Description |
-|-------|-------------|
-| [`ultrahdr-core`](https://github.com/imazen/ultrahdr/tree/main/ultrahdr-core) | Core gain map math and metadata for Ultra HDR — no codec dependencies (`no_std + alloc`, WASM-compatible) |
-| [`ultrahdr-rs`](https://github.com/imazen/ultrahdr/tree/main/ultrahdr-rs) | Pure Rust Ultra HDR (JPEG with gain map) encoder/decoder, with [zenjpeg](https://github.com/imazen/zenjpeg) bundled |
-
-`ultrahdr-core` carries the per-pixel kernels, the `GainMapMetadata` types, and the validators. `ultrahdr-rs` adds JPEG container assembly, MPF, XMP, ISO 21496-1 APP2 wiring, and the `Encoder` / `Decoder` types that hand you HDR or SDR pixels back. Pull `ultrahdr-core` directly if you already have your own JPEG codec, are decoding gain maps stored in AVIF/JXL/HEIF containers, or want to run on WASM.
+Use `ultrahdr-core` to compute and apply gain maps when you already have decoded pixels.
 
 ## Quick start
 
-Add `ultrahdr-rs` if you want a JPEG codec bundled, or `ultrahdr-core` if you bring your own:
+Add the crate you need:
 
 ```toml
 [dependencies]
-ultrahdr-rs = "0.4"        # full encoder + decoder, zenjpeg included
+ultrahdr-rs = "0.4.2"      # JPEG encoder and decoder via zenjpeg
 # or
-ultrahdr-core = "0.6"      # math + metadata only, BYO codec
+ultrahdr-core = "0.7"      # gain-map math and metadata
 ```
 
 ### Decode an Ultra HDR JPEG
 
 ```rust
-use ultrahdr_rs::{Decoder, HdrOutputFormat};
+use ultrahdr_rs::Decoder;
 
 fn decode(bytes: &[u8]) -> ultrahdr_rs::Result<()> {
     let decoder = Decoder::new(bytes)?;
@@ -146,10 +34,6 @@ fn decode(bytes: &[u8]) -> ultrahdr_rs::Result<()> {
     let hdr = decoder.decode_hdr(4.0)?;        // PixelBuffer, RgbaF32, linear
     let sdr = decoder.decode_sdr()?;           // PixelBuffer, Rgba8, sRGB
 
-    // Or hand off f16 directly to a compositor / GPU texture upload
-    // (requires the `f16` feature):
-    let _hdr_f16 = decoder.decode_hdr_with_format(4.0, HdrOutputFormat::LinearF16)?;
-
     let _meta = decoder.metadata().cloned();   // GainMapMetadata, log2 domain
     let _ = (hdr, sdr);
     Ok(())
@@ -158,12 +42,11 @@ fn decode(bytes: &[u8]) -> ultrahdr_rs::Result<()> {
 
 #### Resource limits (untrusted input)
 
-`Decoder::new` decodes uncapped — fine for trusted files. For server-side /
-user-upload decoding, construct with `Decoder::new_with_limits` so JPEG header
+`Decoder::new` uses default resource limits. For server-side or
+user-upload decoding, use `Decoder::new_with_limits` to set tighter limits. JPEG header
 dimensions are checked against a pixel/memory budget *before* any pixel
 allocation. Over-budget input returns `Error::LimitExceeded`; the caps clamp
-to the crate-wide hard limits (500 MP) and can only tighten them. Every decode
-and encode entry point also has a `*_with_stop` variant taking an
+to the crate-wide hard limits (500 MP) and can only tighten them. The pixel decode methods and `Encoder::encode` have `*_with_stop` variants taking an
 [`enough::Stop`](https://lib.rs/crates/enough) token for cooperative
 cancellation (`Error::Stopped`).
 
@@ -175,7 +58,7 @@ fn decode_untrusted(bytes: &[u8]) -> ultrahdr_rs::Result<()> {
         .with_max_pixels(100_000_000)  // 100 MP
         .with_max_memory(1 << 30);     // 1 GiB output-allocation cap
     let decoder = Decoder::new_with_limits(bytes, limits)?;
-    let _sdr = decoder.decode_sdr()?;  // bomb => clean Err, never OOM
+    let _sdr = decoder.decode_sdr()?;
     Ok(())
 }
 ```
@@ -183,7 +66,7 @@ fn decode_untrusted(bytes: &[u8]) -> ultrahdr_rs::Result<()> {
 ### Errors (for a server)
 
 Decode/encode return `ultrahdr_rs::Result<T>` = `Result<T, whereat::At<Error>>` —
-a `#[non_exhaustive]` `Error` enum wrapped in a [`whereat::At`] that captures the
+a `#[non_exhaustive]` `Error` enum wrapped in a [`whereat::At`](https://docs.rs/whereat/latest/whereat/struct.At.html) that captures the
 call site for server-side stack traces. Get the inner error with `e.error()`
 (borrow) or `e.into_inner()` / `e.decompose().0` (owned). Map it to an HTTP
 status:
@@ -217,7 +100,7 @@ fn encode_hdr_plus_sdr() -> ultrahdr_rs::Result<Vec<u8>> {
     // HDR linear-light, BT.2020 primaries.
     let hdr = new_pixel_buffer(
         1920, 1080,
-        PixelFormat::RgbaF32,
+        PixelFormat::RGBAF32,
         ColorPrimaries::Bt2020,
         TransferFunction::Linear,
     )?;
@@ -225,7 +108,7 @@ fn encode_hdr_plus_sdr() -> ultrahdr_rs::Result<Vec<u8>> {
     // SDR sRGB 8-bit, BT.709.
     let sdr = new_pixel_buffer(
         1920, 1080,
-        PixelFormat::Rgba8,
+        PixelFormat::RGBA8,
         ColorPrimaries::Bt709,
         TransferFunction::Srgb,
     )?;
@@ -252,7 +135,7 @@ use ultrahdr_rs::{
 fn encode_hdr_only() -> ultrahdr_rs::Result<Vec<u8>> {
     let hdr = new_pixel_buffer(
         1920, 1080,
-        PixelFormat::RgbaF32,
+        PixelFormat::RGBAF32,
         ColorPrimaries::Bt2020,
         TransferFunction::Pq,         // PQ-encoded HDR, EOTF'd before tone mapping
     )?;
@@ -271,7 +154,7 @@ If you've already parsed an Ultra HDR JPEG (or are pulling a gain map out of an 
 ```rust
 use ultrahdr_core::{
     ColorPrimaries, GainMap, GainMapMetadata, HdrOutputFormat, PixelFormat,
-    TransferFunction, Unstoppable, new_pixel_buffer,
+    TransferFunction, Unstoppable,
     gainmap::apply::apply_gainmap,
 };
 
@@ -284,12 +167,10 @@ fn reconstruct(
 ) -> ultrahdr_core::Result<()> {
     let sdr = ultrahdr_core::pixel_buffer_from_vec(
         sdr_bytes, sdr_w, sdr_h,
-        PixelFormat::Rgba8,
+        PixelFormat::RGBA8,
         ColorPrimaries::Bt709,
         TransferFunction::Srgb,
     )?;
-    let _ = new_pixel_buffer; // silence unused-import lint in this snippet
-
     let _hdr = apply_gainmap(
         &sdr,
         &gainmap,
@@ -301,6 +182,91 @@ fn reconstruct(
     Ok(())
 }
 ```
+
+## Cross-format gain maps
+
+For workflows that handle several formats, use the shared [`zencodec`](https://docs.rs/zencodec/0.2.0/zencodec/) API and [`zenpixels::GainMapMetadata`](https://docs.rs/zenpixels/0.6.0/zenpixels/). [`zencodecs`](https://github.com/imazen/zenpipe) dispatches across codecs by format.
+
+| Format | Crate | Container Carrier | Decode / Reconstruct HDR | Extract & Transcode | Encode |
+|---|---|---|---|---|---|
+| **JPEG UltraHDR** | [`zenjpeg`](https://github.com/imazen/zenjpeg) | MPF + ISO 21496-1 APP2 / XMP | Yes | Yes | Yes |
+| **AVIF** | [`zenavif`](https://github.com/imazen/zenavif) | ISO 21496-1 `tmap` derived item | Yes | Yes | Yes |
+| **JPEG XL** | [`zenjxl`](https://github.com/imazen/zenjxl) | `jhgm` gain-map box | Yes | Yes | Yes |
+| **HEIC / HEIF** | [`heic`](https://github.com/imazen/heic) | ISO 21496-1 `tmap` / Apple HDR | Yes | Yes | Decode-only |
+
+### 1. Decode & Reconstruct HDR (JPEG, AVIF, JXL, or HEIC)
+
+The same `zencodec::gainmap::GainMapRender` call works across `zenjpeg`, `zenavif`, `zenjxl`, `heic`, and unified `zencodecs::DecodeRequest`:
+
+```rust
+use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
+use zencodec::gainmap::GainMapRender;
+
+// Works identically with zenjpeg::JpegDecoderConfig, zenavif::AvifDecoderConfig,
+// zenjxl::JxlDecoderConfig, or heic::HeicDecoderConfig:
+fn decode_hdr_any<C: DecoderConfig>(config: &C, encoded: &[u8]) -> Result<zencodec::decode::DecodeOutput, C::Error> {
+    let info = config.probe(encoded)?;
+    let render = if info.gain_map.is_present() {
+        // 4.0x linear display headroom (1.0 = SDR, None = full encoded max headroom)
+        GainMapRender::ReconstructHdr { target_headroom: Some(4.0) }
+    } else {
+        GainMapRender::BaseOnly
+    };
+
+    config
+        .clone()
+        .job()
+        .with_gain_map_render(render)
+        .decoder(std::borrow::Cow::Borrowed(encoded), &[])?
+        .decode()
+}
+```
+
+Or with automatic format detection via [`zencodecs`](https://github.com/imazen/zenpipe) (handles JPEG, AVIF, JXL, and HEIC in one call):
+
+```rust
+use zencodecs::{DecodeRequest, GainMapRender};
+
+let output = DecodeRequest::new(encoded_bytes)
+    .with_gain_map_render(GainMapRender::ReconstructHdr { target_headroom: Some(4.0) })
+    .decode_full_frame()?;
+```
+
+### 2. Extract & Transcode Gain Maps Across Formats (e.g. HEIC/AVIF/JXL → JPEG or JPEG → AVIF/JXL)
+
+Decode with `GainMapRender::Components` to obtain both the SDR base pixels and the normalized `zencodec::gainmap::DecodedGainMap` (`zenpixels::PixelBuf` + `zencodec::gainmap::GainMapInfo`), then hand it to any `zencodec::encode::EncodeJob` via `with_gain_map_pixels` (or `with_gain_map_encoded` for zero-reencode same-format pass-through):
+
+```rust
+use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
+use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+use zencodec::gainmap::DecodedGainMap;
+use zencodec::gainmap::GainMapRender;
+
+fn transcode_with_gain_map<D: DecoderConfig, E: EncoderConfig>(
+    dec_cfg: &D,
+    enc_cfg: &E,
+    input: &[u8],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    // 1. Decode SDR base + extract normalized gain map (works from HEIC, AVIF, JXL, or JPEG)
+    let mut decoded = dec_cfg
+        .clone()
+        .job()
+        .with_gain_map_render(GainMapRender::Components)
+        .decoder(std::borrow::Cow::Borrowed(input), &[])?
+        .decode()?;
+
+    // 2. Attach gain map pixels + ISO 21496-1 metadata to target encoder (JPEG, AVIF, or JXL)
+    let mut job = enc_cfg.clone().job();
+    if let Some(gm) = decoded.take_extras::<DecodedGainMap>() {
+        job = job.with_gain_map_pixels(gm)?;
+    }
+
+    let out = job.encoder()?.encode(decoded.pixels())?;
+    Ok(out.into_vec())
+}
+```
+
+For HDR-to-SDR tone mapping and gamut compression when building gain maps from scratch, use `zenpixels_convert::hdr::{Bt2446A, SoftCompress, LightLevelHistogram}`.
 
 ## What's supported
 
@@ -345,7 +311,7 @@ Tone mapping curves (in `ultrahdr_core::color::tonemap`, gated by the `tonemap` 
 - BT.2390 (with extended min-luminance form)
 - An adaptive tone mapper (`AdaptiveTonemapper`) that fits an existing HDR/SDR pair and replays the curve
 
-The streaming tonemapper and the row-streaming gain map encode/decode glue (`RowEncoder`, `RowDecoder`, `StreamEncoder`, `StreamDecoder`, `StreamingTonemapper`) are still present but `#[doc(hidden)]` and slated for removal in a future release. Drive `zentone::experimental::StreamingTonemapper` directly if you need streaming tone mapping.
+For row-based tone mapping, use `zentone::experimental::StreamingTonemapper`. For streaming Ultra HDR JPEG input, use `ultrahdr_rs::UltraHdrReader`.
 
 Container support (`ultrahdr-rs`):
 
@@ -381,25 +347,42 @@ Bit-exact `applyGain` and `applyGainCore` parity against libultrahdr and libavif
 
 - `std` (default) — enables `std`-dependent transitive features in `enough`, `linear-srgb`, `archmage`, `magetypes`, `zentone`.
 - `tonemap` (default) — gates the `zentone` re-exports at the crate root and the `color::tonemap` module. Decoder-only consumers can build with `--no-default-features --features std` to drop the transitive `zentone` dep.
-- `tonemap-bt2446a` — gates the `color::audited` module + crate-root re-exports of `Bt2446A` / `CllMeasure` / `LightLevelMethod` / `ContentLightLevel` / `DiffuseWhite` (production-recommended HDR→SDR primitives per the 2026-06-22 audited shootout). Default-off because it pulls `zenpixels-convert` / `archmage` / `magetypes` / `garb` / `libm`.
+- `tonemap-bt2446a` — exposes `Bt2446A`, `measure_content_light_level`, `measure_peak` and their types. Off by default.
 - `simd` — enables explicit SIMD via `archmage` / `magetypes` (NEON, SSE4, AVX2, AVX-512, WASM SIMD128).
 - `f16` — f16 (IEEE 754 half-precision) pixel support via the `half` crate. Default-off. Enables `RgbaF16`/`RgbF16` input and the `HdrOutputFormat::LinearF16` decode output; without it those formats are rejected with `Error::UnsupportedFormat`.
-- `resize` — high-quality gain map downsampling via `zenresize`.
+- `resize` — compatibility feature that enables the optional `zenresize` dependency. The gain-map kernels use the same resampling with either setting.
 
 `ultrahdr-rs`:
 
 - `simd` — forwards to `ultrahdr-core/simd`.
 - `f16` — forwards to `ultrahdr-core/f16`. Enables `RgbaF16`/`RgbF16` input and `decode_hdr_with_format(boost, HdrOutputFormat::LinearF16)`. Default-off.
-- `tonemap-bt2446a` — forwards to `ultrahdr-core/tonemap-bt2446a`. Adds `Decoder::decode_full_sdr` (HDR→SDR via the audited-winner Bt2446A curve + `measure_max` peak measurement) and pulls in `zenpixels-convert` at the audited HDR commit. Default-off to keep transitive deps minimal.
+- `tonemap-bt2446a` — adds `Decoder::decode_full_sdr` for HDR-to-SDR conversion with BT.2446 Method A. Off by default.
 - `__pixel-parity` — runs pixel-parity tests against the libultrahdr `ultrahdr_app` subprocess (CI only, requires the binary on `PATH`).
 - `zencodec` — opt-in `zencodec` trait integration for the unified codec dispatch in `zencodecs`.
 
 ## Compatibility
 
-- MSRV 1.92 (workspace `rust-version`).
+- Minimum Rust 1.92 for `ultrahdr-core`, or 1.93 with `resize`. `ultrahdr-rs` requires Rust 1.93.
 - Edition 2024.
 - `#![forbid(unsafe_code)]` in both crates.
-- CI tests: Linux x86_64, Linux aarch64, Windows x86_64, Windows aarch64 (`windows-11-arm`), macOS Intel, macOS aarch64, plus `i686-unknown-linux-gnu` (32-bit), WASM, and a Gain Map Interop workflow that runs pixel-parity tests against the libultrahdr `ultrahdr_app`.
+- CI tests: Linux x86_64, Linux aarch64, Windows x86_64, Windows aarch64 (`windows-11-arm`), macOS aarch64, plus `i686-unknown-linux-gnu` (32-bit), WASM, and a Gain Map Interop workflow that runs pixel-parity tests against the libultrahdr `ultrahdr_app`.
+
+## Production supply chain
+
+Both crates use zenpixels for pixel and gain-map types, zencodec and zenmeta
+for shared metadata, and zenpixels-convert for HDR conversion.
+`ultrahdr-rs` uses zenjpeg for JPEG coding and moxcms to write built-in SDR ICC
+profiles. Zenjpeg also enables the converter’s moxcms backend for ICC color
+transforms. The converter uses once_cell's no-std support for shared caches.
+The direct external dependencies also include the pixel-buffer helpers
+bytemuck, imgref and rgb, num-traits for no-std math, thiserror for typed error
+derives, and optional half for f16 conversion.
+
+## Acknowledgments
+
+Built on the foundation of the [Ultra HDR Image Format specification](https://developer.android.com/media/platform/hdr-image-format) and the [libultrahdr](https://github.com/google/libultrahdr) reference implementation (BSD-3-Clause) by Dichen Zhang, Ram Mohan and contributors. The gain map math, ISO 21496-1 metadata layout, and most of the algorithm choices follow libultrahdr directly. This Rust port would not exist without that work.
+
+The wire format is also defined by ISO/IEC 21496-1 (Gain map metadata for image conversion), which formalizes the on-disk gain map interchange.
 
 ## Links
 

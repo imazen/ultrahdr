@@ -133,9 +133,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Strip workspace members needing sibling repos
-        shell: bash
-        run: sed -i.bak -e '/"ultrahdr-rs"/d' -e '/"wasm-bench"/d' -e '/^zenjpeg/d' Cargo.toml && rm -f Cargo.lock
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -152,8 +149,7 @@ jobs:
 
 
       - name: Run WASM tests
-        run: wasm-pack test --node ultrahdr
-        continue-on-error: true  # WASM tests may need browser environment
+        run: wasm-pack test --headless --chrome --chromedriver "$(command -v chromedriver)" ultrahdr-rs --test wasm
 
   docs:
     name: Documentation

@@ -8,7 +8,7 @@
 //! # Crate Structure
 //!
 //! - [`ultrahdr_core`] - Core gain map math and metadata (no codec dependency)
-//! - `ultrahdr` (this crate) - Full encoder/decoder (bring your own JPEG codec)
+//! - `ultrahdr-rs` (this crate) - Full encoder/decoder with the zenjpeg codec
 //!
 //! # Format Overview
 //!
@@ -44,8 +44,8 @@
 //!
 //! # Resource limits & cancellation
 //!
-//! [`Decoder::new`] decodes uncapped — appropriate for trusted input. For
-//! untrusted input, [`Decoder::new_with_limits`] validates JPEG header
+//! [`Decoder::new`] uses the default resource limits. To enforce tighter
+//! limits, [`Decoder::new_with_limits`] validates JPEG header
 //! dimensions against a pixel/memory budget ([`ResourceLimits`]) *before*
 //! any pixel allocation; over-budget input yields
 //! [`Error::LimitExceeded`]. Decode and

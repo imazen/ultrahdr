@@ -20,8 +20,7 @@ features = ["std"]
 path = "../ultrahdr-rs"
 
 [dependencies.zenjpeg]
-git = "https://github.com/imazen/zenjpeg"
-branch = "feat/0.6-simplified"
+version = "0.9.0"
 
 [dependencies.zencodec]
 version = "0.2.0"
@@ -30,9 +29,6 @@ version = "0.2.0"
 [workspace]
 members = ["."]
 
-# Standalone workspace: keep the integration pins in sync with the root.
-[patch.crates-io]
-ultrahdr-core = { path = "../ultrahdr-core" }
 
 [profile.release]
 debug = true

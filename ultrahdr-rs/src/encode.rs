@@ -47,6 +47,18 @@ pub fn encode_ultrahdr_with_format(
     gamut: ColorPrimaries,
     format: GainMapEncodingFormat,
 ) -> Result<Vec<u8>> {
+    use zenjpeg::ultrahdr::GainMapEncodingFormat as JpegFormat;
+
+    let format = match format {
+        GainMapEncodingFormat::Xmp => JpegFormat::Xmp,
+        GainMapEncodingFormat::Iso21496 => JpegFormat::Iso21496,
+        GainMapEncodingFormat::Both => JpegFormat::Both,
+        _ => {
+            return Err(at!(Error::EncodeError(
+                "unsupported gain-map metadata format".into()
+            )));
+        }
+    };
     zenjpeg::ultrahdr::assemble_ultrahdr_jpeg(
         base_jpeg,
         gainmap_jpeg,
@@ -54,6 +66,38 @@ pub fn encode_ultrahdr_with_format(
         get_icc_profile_for_gamut(gamut),
         format,
     )
+    .map_err(|e| {
+        if let zenjpeg::encoder::ErrorKind::DecodeError(reason) = e.kind() {
+            if !base_jpeg.starts_with(&[0xff, 0xd8]) || !gainmap_jpeg.starts_with(&[0xff, 0xd8]) {
+                return at!(Error::JpegDecode(reason.clone()));
+            }
+            return classify_assembly_error(metadata, format, reason);
+        }
+        map_jpeg_encode_error(e)
+    })
+}
+
+fn classify_assembly_error(
+    metadata: &GainMapMetadata,
+    format: zenjpeg::ultrahdr::GainMapEncodingFormat,
+    reason: &str,
+) -> whereat::At<Error> {
+    use zenjpeg::ultrahdr::GainMapEncodingFormat::{Both, Iso21496, Xmp};
+    use zenmeta::gainmap::{Iso21496Format, serialize_iso21496_metadata};
+
+    // zenjpeg 0.9 reports metadata and container-limit failures as DecodeError.
+    // Recover the metadata error type on failure without serializing valid files twice.
+    if matches!(format, Both | Xmp)
+        && let Err(e) = zenjpeg::container::xmp::generate_gainmap_xmp(metadata)
+    {
+        return at!(Error::XmpParse(e.to_string()));
+    }
+    if matches!(format, Both | Iso21496)
+        && let Err(e) = serialize_iso21496_metadata(metadata, Iso21496Format::JpegApp2BodyWithUrn)
+    {
+        return at!(Error::IsoParse(e.to_string()));
+    }
+    at!(Error::LimitExceeded(reason.into()))
 }
 
 /// Assemble pre-encoded components after explicit privacy filtering.
@@ -133,10 +177,7 @@ pub fn encode_ultrahdr_with_metadata_policy(
 
 /// Ultra HDR encoder.
 ///
-/// For production use without a bundled JPEG codec, use [`encode_ultrahdr`] directly.
-///
-/// The builder methods that require a JPEG codec (`set_hdr_image`, `set_sdr_image`,
-/// `encode`) are only available in tests where zenjpeg is a dev-dependency.
+/// Use [`encode_ultrahdr`] to assemble pre-encoded JPEG components.
 #[derive(Default)]
 pub struct Encoder {
     hdr_image: Option<PixelBuffer>,
@@ -388,6 +429,12 @@ impl Encoder {
         };
 
         // Encode gain map JPEG
+        let gainmap = zenjpeg::ultrahdr::GainMap {
+            width: gainmap.width,
+            height: gainmap.height,
+            channels: gainmap.channels,
+            data: gainmap.data,
+        };
         let gainmap_jpeg =
             zenjpeg::ultrahdr::encode_gainmap_jpeg(&gainmap, self.gainmap_quality as f32, &stop)
                 .map_err(map_jpeg_encode_error)?;
@@ -524,6 +571,8 @@ fn map_jpeg_encode_error(e: zenjpeg::encoder::Error) -> whereat::At<Error> {
     use zenjpeg::encoder::ErrorKind;
     match e.kind() {
         ErrorKind::Cancelled(reason) => at!(Error::Stopped(*reason)),
+        ErrorKind::AllocationFailed { bytes, .. } => at!(Error::AllocationFailed(*bytes)),
+        ErrorKind::SizeOverflow { .. } => at!(Error::LimitExceeded(e.to_string())),
         _ => at!(Error::JpegEncode(e.to_string())),
     }
 }
