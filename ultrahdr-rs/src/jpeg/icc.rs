@@ -2,6 +2,8 @@
 
 use moxcms::ColorProfile;
 use ultrahdr_core::ColorPrimaries;
+use zenpixels::Cicp;
+use zenpixels_convert::icc_profiles::SynthesizedIcc;
 
 /// ICC profile APP2 identifier.
 pub const ICC_IDENTIFIER: &[u8] = b"ICC_PROFILE\0";
@@ -95,25 +97,32 @@ pub fn extract_icc_profile(data: &[u8]) -> Option<Vec<u8>> {
 
 /// Get the appropriate ICC profile bytes for a color gamut.
 ///
-/// Uses moxcms to generate correct ICC v2 profiles with proper
-/// chromatic adaptation and transfer curves.
+/// Uses `zenpixels-convert` (`icc_profiles::SynthesizedIcc`) for Display P3
+/// and BT.2020 (exact H.273 D50 colorants with sRGB transfer matching the
+/// 8-bit SDR base JPEG). Falls back to `moxcms::ColorProfile::new_srgb()` for
+/// `ColorPrimaries::Bt709` only because `zenpixels-convert 0.6.1` returns
+/// `SynthesizedIcc::NotNeeded` for `Cicp::SRGB` and does not yet export an
+/// explicit sRGB ICC profile byte slice.
 pub fn get_icc_profile_for_gamut(gamut: ColorPrimaries) -> Vec<u8> {
-    let profile = match gamut {
-        ColorPrimaries::Bt709 => ColorProfile::new_srgb(),
-        ColorPrimaries::DisplayP3 => ColorProfile::new_display_p3(),
-        ColorPrimaries::Bt2020 => {
-            // BT.2100 typically uses PQ or HLG, not sRGB TRC.
-            // For the SDR base image's ICC tag we use BT.2020 primaries
-            // with a gamma 2.2 TRC (the SDR rendition is always 8-bit).
-            ColorProfile::new_bt2020()
-        }
-        // ColorPrimaries is non_exhaustive: default to sRGB for unknown primaries.
-        _ => ColorProfile::new_srgb(),
-    };
-
-    profile
-        .encode()
-        .expect("moxcms profile encoding should never fail for built-in profiles")
+    match gamut {
+        ColorPrimaries::DisplayP3 => match SynthesizedIcc::for_cicp(Cicp::DISPLAY_P3) {
+            SynthesizedIcc::Profile(bytes) => bytes.into_owned(),
+            other => {
+                unreachable!("zenpixels-convert always bundles Display P3 ICC, got {other:?}")
+            }
+        },
+        ColorPrimaries::Bt2020 => match SynthesizedIcc::for_cicp(Cicp::new(9, 13, 0, true)) {
+            SynthesizedIcc::Profile(bytes) => bytes.into_owned(),
+            other => unreachable!(
+                "zenpixels-convert (`icc-db`) always bundles BT.2020/sRGB ICC, got {other:?}"
+            ),
+        },
+        // ColorPrimaries::Bt709 (sRGB) and non-exhaustive fallback:
+        // upstream gap in zenpixels-convert 0.6.1 (no exported sRGB ICC bytes).
+        _ => ColorProfile::new_srgb()
+            .encode()
+            .expect("moxcms profile encoding should never fail for sRGB"),
+    }
 }
 
 #[cfg(test)]

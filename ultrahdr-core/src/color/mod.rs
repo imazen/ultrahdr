@@ -1,8 +1,9 @@
 //! Color space handling: transfer functions, gamut matrices, HDR→SDR tone mapping.
 //!
-//! YCbCr conversions live in `zenyuv` / `yuv` / `zenjpeg::color`; RGBA1010102
-//! pack/unpack lives in `garb`; f16 pixel storage is handled by `zenpixels`.
-//! This module owns only what's codec-agnostic and Ultra-HDR-specific.
+//! Packed pixel format normalization (`RGB10A2`, 16-bit, `RGBF32`, Gray/GrayAlpha,
+//! narrow studio range, wide-gamut/ICC) and planar reconstruction (`P010`, NV12,
+//! planar YCbCr/RGB) are handled internally via `zenpixels-convert`.
+//! This module owns the codec-agnostic, Ultra-HDR-specific color math.
 
 pub mod gamut;
 pub mod transfer;

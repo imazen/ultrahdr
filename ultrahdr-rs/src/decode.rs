@@ -3,13 +3,17 @@
 use ultrahdr_core::gainmap::apply::{HdrOutputFormat, apply_gainmap};
 use ultrahdr_core::{
     ColorPrimaries, Error, GainMap, GainMapMetadata, PixelBuffer, PixelFormat, Result, Stop,
-    TransferFunction, Unstoppable, limits, pixel_buffer_from_vec, validate_ultrahdr_dimensions,
+    TransferFunction, Unstoppable, descriptor_for, limits, validate_ultrahdr_dimensions,
 };
 use whereat::at;
 use zenjpeg::container::marker::find_jpeg_boundaries;
 use zenjpeg::container::xmp::parse_xmp;
 use zenmeta::gainmap::{
     ISO_21496_1_URN, Iso21496Format, parse_iso21496_metadata as parse_iso21496_fmt,
+};
+use zenpixels::{PeakSource, PixelView};
+use zenpixels_convert::{
+    ConvertError, ConvertPolicy, DepthPolicy, LumaCoefficients, LumaDomain, PixelPlan, StopOnly,
 };
 
 use crate::container::{self, AppSegment};
@@ -318,20 +322,29 @@ impl<'a> Decoder<'a> {
                 .all(|px| px[0] == px[1] && px[1] == px[2]),
         };
         let (data, channels) = if collapse {
-            // BT.709 luma — the same weighting the Gray decode applies.
-            (
-                rgb.as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|px| {
-                        (0.2126_f32 * f32::from(px[0])
-                            + 0.7152 * f32::from(px[1])
-                            + 0.0722 * f32::from(px[2]))
-                        .clamp(0.0, 255.0) as u8
-                    })
-                    .collect(),
-                1,
+            // BT.709 encoded luma via zenpixels-convert — matches the Gray decode
+            // weighting and is bit-identical on achromatic pixels.
+            let src = PixelView::from_bytes(&rgb, width, height, &zenpixels::formats::RGB8_SRGB)
+                .map_err(|e| at!(Error::DecodeError(e.to_string())))?;
+            let policy = ConvertPolicy::codec_fit()
+                .with_luma(LumaCoefficients::Bt709)
+                .with_luma_domain(LumaDomain::Encoded)
+                .with_depth(DepthPolicy::Round);
+            let pulse = StopOnly::borrowed(&stop);
+            let gray = PixelPlan::convert_with_pulse(
+                &src,
+                &zenpixels::formats::GRAY8_SRGB,
+                &policy,
+                PeakSource::Measured,
+                Some(&pulse),
             )
+            .map_err(map_convert_error)?;
+            let bytes = gray
+                .as_view()
+                .to_contiguous_bytes()
+                .map_err(|e| at!(Error::DecodeError(e.to_string())))?
+                .into_owned();
+            (bytes, 1)
         } else {
             (rgb, 3)
         };
@@ -449,19 +462,14 @@ impl<'a> Decoder<'a> {
     /// `ultrahdr-core/tonemap-bt2446a`).
     #[cfg(feature = "tonemap-bt2446a")]
     pub fn decode_full_sdr(&self, target_primaries: ColorPrimaries) -> Result<PixelBuffer> {
-        use ultrahdr_core::color::transfer::srgb_oetf;
-        use ultrahdr_core::{Bt2446A, DiffuseWhite, new_pixel_buffer};
-
         let _ = target_primaries; // informational for now; see docs
 
         if !self.is_ultrahdr {
             return Err(at!(Error::DecodeError("Not an Ultra HDR image".into())));
         }
 
-        // Step 1: reconstruct linear-light HDR. Use the metadata's full
-        // `alternate_hdr_headroom` boost so the buffer carries the full
-        // dynamic range we then tone-map down. `1.0` in the resulting buffer
-        // = BT.2408 SDR white = 203 nits per the apply_gainmap contract.
+        // Step 1: reconstruct linear-light HDR at the metadata's full
+        // `alternate_hdr_headroom` boost (`1.0` = BT.2408 SDR white = 203 nits).
         let metadata = self
             .metadata
             .as_ref()
@@ -471,81 +479,19 @@ impl<'a> Decoder<'a> {
             .max(1.0);
         let hdr = self.decode_hdr_with_format(display_boost, HdrOutputFormat::LinearFloat)?;
 
-        let hdr_slice = hdr.as_view();
-        let peak = ultrahdr_core::color::audited::measure_peak(&hdr, DiffuseWhite::BT2408, None)
-            .map_err(|err| at!(Error::DecodeError(err.to_string())))?;
-        let cll = (f64::from(peak) + 0.5) as u16;
-        let hdr_peak_nits = f32::from(cll).max(100.0);
-
-        // Step 3: apply Bt2446A. The curve expects normalized
-        // `1.0 = hdr_peak_nits` in, normalized `1.0 = sdr_peak_nits` out.
-        // Our buffer is normalized `1.0 = 203 nits`, so scale by
-        // `203 / hdr_peak_nits` before the curve and scale by
-        // `100 / 203` * (target SDR peak 100) afterward — combined: the
-        // curve's output is `1.0 = 100 nits`, which is `100 / 255 ≈ 0.39`
-        // in the sRGB-display convention. We renormalize so 100 nits → 1.0
-        // (SDR-display 100% white) before sRGB encoding.
-        let sdr_peak_nits: f32 = 100.0;
-        let curve = Bt2446A::with_peaks(
-            zenpixels::Nits::new_positive_or_panic(hdr_peak_nits),
-            zenpixels::Nits::new_positive_or_panic(sdr_peak_nits),
-        );
-        let to_curve = DiffuseWhite::BT2408.nits() / hdr_peak_nits;
-        let width = hdr.width();
-        let height = hdr.height();
-
-        // Step 4: re-encode through sRGB OETF and write 8-bit RGBA. Tag the
-        // output as Bt709 + Srgb (the BT.2446 §4 output gamut + standard
-        // SDR display transfer).
-        let mut out = new_pixel_buffer(
-            width,
-            height,
+        // Steps 2–4: delegate peak measurement (MaxCLL at BT.2408), gamut
+        // conversion to/from BT.2020, Bt2446A tone mapping (100-nit SDR peak),
+        // and sRGB OETF 8-bit encoding to `zenpixels-convert`.
+        let dst_spec = descriptor_for(
             PixelFormat::RGBA8,
             ColorPrimaries::Bt709,
             TransferFunction::Srgb,
-        )?;
-        let mut out_view = out.as_view_mut();
-
-        for y in 0..height {
-            let hdr_row = hdr_slice.row(y);
-            let out_row = out_view.row_mut(y);
-            for x in 0..width as usize {
-                let idx = x * 16;
-                let r = f32::from_ne_bytes([
-                    hdr_row[idx],
-                    hdr_row[idx + 1],
-                    hdr_row[idx + 2],
-                    hdr_row[idx + 3],
-                ]);
-                let g = f32::from_ne_bytes([
-                    hdr_row[idx + 4],
-                    hdr_row[idx + 5],
-                    hdr_row[idx + 6],
-                    hdr_row[idx + 7],
-                ]);
-                let b = f32::from_ne_bytes([
-                    hdr_row[idx + 8],
-                    hdr_row[idx + 9],
-                    hdr_row[idx + 10],
-                    hdr_row[idx + 11],
-                ]);
-                let mapped = curve.map_rgb_bt2020_peak_normalized([
-                    r * to_curve,
-                    g * to_curve,
-                    b * to_curve,
-                ]);
-                let r_srgb = srgb_oetf(mapped[0].clamp(0.0, 1.0));
-                let g_srgb = srgb_oetf(mapped[1].clamp(0.0, 1.0));
-                let b_srgb = srgb_oetf(mapped[2].clamp(0.0, 1.0));
-                let o = x * 4;
-                out_row[o] = (r_srgb * 255.0).round() as u8;
-                out_row[o + 1] = (g_srgb * 255.0).round() as u8;
-                out_row[o + 2] = (b_srgb * 255.0).round() as u8;
-                out_row[o + 3] = 255;
-            }
-        }
-        drop(out_view);
-        Ok(out)
+        );
+        let policy = ConvertPolicy::display_sdr(
+            zenpixels::DiffuseWhite::BT2408,
+            zenpixels::Nits::new_positive_or_panic(100.0),
+        );
+        PixelPlan::convert(&hdr.as_view(), &dst_spec, &policy).map_err(map_convert_error)
     }
 
     /// Parse the Ultra HDR structure.
@@ -797,16 +743,16 @@ fn checked_output_len(width: u32, height: u32, bytes_per_pixel: u64) -> Result<u
         })
 }
 
-/// Allocate a `Vec<u8>` of exactly `len` capacity, failing with a clean
-/// [`Error::AllocationFailed`] instead of aborting the process on OOM.
-fn try_vec_with_capacity(len: usize) -> Result<Vec<u8>> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(len)
-        .map_err(|_| at!(Error::AllocationFailed(len)))?;
-    Ok(v)
+/// Map a `zenpixels-convert` error to a typed ultrahdr error.
+fn map_convert_error(err: zenpixels::At<ConvertError>) -> whereat::At<Error> {
+    match err.error() {
+        ConvertError::Cancelled(reason) => at!(Error::Stopped(*reason)),
+        ConvertError::AllocationFailed => at!(Error::AllocationFailed(0)),
+        _ => at!(Error::DecodeError(err.to_string())),
+    }
 }
 
-/// Decode JPEG to RGB.
+/// Decode JPEG to RGBA8 sRGB [`PixelBuffer`] via `zenjpeg` + `zenpixels-convert`.
 fn decode_jpeg_to_rgb(
     jpeg_data: &[u8],
     limits: Option<&ResourceLimits>,
@@ -818,11 +764,13 @@ fn decode_jpeg_to_rgb(
         precheck_jpeg_header(jpeg_data, lim, 4)?;
     }
     let decoded = jpeg_decoder_with_limits(JpegPixelFormat::Rgb, limits)
-        .decode(jpeg_data, stop)
+        .decode(jpeg_data, &stop)
         .map_err(map_jpeg_decode_error)?;
 
     let width = decoded.width();
     let height = decoded.height();
+    validate_ultrahdr_dimensions(width, height)?;
+    let _ = checked_output_len(width, height, 4)?;
     if let Some(lim) = limits {
         lim.check_output(width, height, 4)?;
     }
@@ -831,44 +779,33 @@ fn decode_jpeg_to_rgb(
         .ok_or_else(|| at!(Error::DecodeError("No pixel data in decoded JPEG".into())))?;
     let bpp = decoded.bytes_per_pixel();
 
-    // Convert to RGBA if needed
-    let data = if bpp == 3 {
-        // RGB -> RGBA
-        let mut rgba = try_vec_with_capacity(checked_output_len(width, height, 4)?)?;
-        for chunk in pixels.as_chunks::<3>().0 {
-            rgba.push(chunk[0]);
-            rgba.push(chunk[1]);
-            rgba.push(chunk[2]);
-            rgba.push(255);
+    let src_spec = match bpp {
+        3 => &zenpixels::formats::RGB8_SRGB,
+        4 => &zenpixels::formats::RGBA8_SRGB,
+        1 => &zenpixels::formats::GRAY8_SRGB,
+        _ => {
+            return Err(at!(Error::DecodeError(format!(
+                "Unsupported bytes per pixel: {}",
+                bpp
+            ))));
         }
-        rgba
-    } else if bpp == 4 {
-        pixels.to_vec()
-    } else if bpp == 1 {
-        // Grayscale -> RGBA
-        let mut rgba = try_vec_with_capacity(checked_output_len(width, height, 4)?)?;
-        for &g in pixels {
-            rgba.push(g);
-            rgba.push(g);
-            rgba.push(g);
-            rgba.push(255);
-        }
-        rgba
-    } else {
-        return Err(at!(Error::DecodeError(format!(
-            "Unsupported bytes per pixel: {}",
-            bpp
-        ))));
     };
-
-    pixel_buffer_from_vec(
-        data,
-        width,
-        height,
+    let src_view = PixelView::from_bytes(pixels, width, height, src_spec)
+        .map_err(|e| at!(Error::DecodeError(e.to_string())))?;
+    let dst_spec = descriptor_for(
         PixelFormat::RGBA8,
         ColorPrimaries::Bt709, // assume sRGB for SDR
         TransferFunction::Srgb,
+    );
+    let pulse = StopOnly::borrowed(&stop);
+    PixelPlan::convert_with_pulse(
+        &src_view,
+        &dst_spec,
+        &ConvertPolicy::lossless(),
+        PeakSource::Measured,
+        Some(&pulse),
     )
+    .map_err(map_convert_error)
 }
 
 /// Decode a grayscale JPEG and return (width, height, packed bytes).

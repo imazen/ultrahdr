@@ -266,37 +266,35 @@ fn transcode_with_gain_map<D: DecoderConfig, E: EncoderConfig>(
 }
 ```
 
-For HDR-to-SDR tone mapping and gamut compression when building gain maps from scratch, use `zenpixels_convert::hdr::{Bt2446A, SoftCompress, LightLevelHistogram}`.
+For HDR-to-SDR tone mapping and gamut compression when building gain maps from scratch, use `zenpixels_convert::{Bt2446A, SoftCompress, LightLevelHistogram}`.
 
 ## What's supported
 
-Pixel inputs (gain map math kernels):
+Pixel inputs (gain map math kernels in `ultrahdr-core` and `Encoder` in `ultrahdr-rs`):
 
-- **HDR**: `RgbaF32`, `RgbF32` — linear, sRGB, PQ, or HLG transfer (the descriptor's `TransferFunction` is honored; non-linear inputs are EOTF-decoded first). `RgbaF16`/`RgbF16` additionally with the `f16` feature.
-- **SDR**: `Rgba8`, `Rgb8`, `RgbaF32`, `Gray8`, plus `RgbaF16`/`RgbF16` with the `f16` feature.
-
-(Without the `f16` feature, `RgbaF16`/`RgbF16` inputs are rejected with `Error::UnsupportedFormat` — never silently decoded.)
+- **Packed RGB & Gray inputs (HDR & SDR)**: `Rgba8`, `Rgb8`, `Bgra8`, `Bgr8`, `Rgbx8`, `Bgrx8`, `Rgba16`, `Rgb16`, `Bgra16`, `Bgr16`, `Rgbx16`, `Bgrx16` (including `U10_LSB`, `U12_LSB`, `P010` interleaved, and `Rgb565`), `Rgb10A2` (10:10:10:2 packed PQ/HLG/Linear/sRGB), `RgbaF32`, `RgbF32`, `Gray8`, `Gray16`, `GrayF32`, `GrayA8`, `GrayA16`, and `GrayAF32`, across both `SignalRange::Full` and `SignalRange::Narrow`. Declared primaries, transfer functions, signal range, and alpha mode are honored via `zenpixels-convert`; existing `Rgba8`/`Rgb8`/`RgbaF32`/`Gray8` (and `f16`) full-range inputs run on the untouched bit-exact fast paths.
+- **Half-precision (`f16`) inputs**: `RgbaF16`, `RgbF16`, `GrayF16`, and `GrayAF16` when the default-off `f16` feature is enabled. Without `f16`, those layouts are rejected with `Error::UnsupportedFormat` (never silently decoded); callers without `f16` can convert first using `zenpixels-convert`.
+- **Multi-plane inputs (`PlanarView`)**: 10-bit semi-planar `P010` (`PQ` / `HLG`, narrow or full range), `NV12`, YCbCr 4:2:0/4:2:2/4:4:4, planar RGB, and monochrome via `pixel_buffer_from_planar` / `pixel_buffer_from_planar_with_stop` (and `Encoder::set_hdr_planar` / `Encoder::set_sdr_planar` in `ultrahdr-rs`).
+- **Wide-gamut & ICC inputs**: Wide-gamut/custom primaries (`AdobeRgb`, `DciP3`, `ColorSpace::RgbCustom`) and recognized matrix+TRC `ColorSpace::Icc` profiles work directly in `ultrahdr-core` with no CMS dependency. `ultrahdr-rs::Encoder` also converts arbitrary non-substitutable ICC profiles (`u8`/`u16`/`f16`/`f32`, including `AbsoluteColorimetric` and ICC v4 float MPE) via `zenpixels-convert`'s pure-Rust `lcms` backend (`cms-lcms`). For arbitrary LUT/CLUT ICC profiles in `ultrahdr-core`, convert explicitly with `zenpixels-convert` (`Lcms` via `cms-lcms`) before passing in.
+- **Color honesty**: `ColorSpace::Untagged`, `Primaries::Unknown`, `Transfer::Unknown`, unspecified YCbCr matrices, and `CMYK` are always refused rather than silently relabeled. `apply_gainmap` also requires straight or opaque alpha (premultiplied alpha is rejected).
 
 Output formats from `apply_gainmap` (`HdrOutputFormat`):
 
-- `LinearFloat` — linear f32 RGBA, 16 bytes/pixel. 1.0 = SDR white.
+- `LinearFloat` — linear f32 RGBA, 16 bytes/pixel, tagged with `DiffuseWhite::BT2408` (`1.0` = 203 cd/m² SDR white).
 - `LinearF16` *(requires the `f16` feature)* — linear f16 RGBA, 8 bytes/pixel. Mirrors libultrahdr's `UHDR_IMG_FMT_64bppRGBAHalfFloat`.
 - `Srgb8` — sRGB 8-bit RGBA, clipped to SDR range.
 
-10:10:10:2 packed PQ/HLG (`UHDR_IMG_FMT_32bppRGBA1010102` paired with `UHDR_CT_PQ` / `UHDR_CT_HLG`) and YCbCr P010 input are tracked in [#10](https://github.com/imazen/ultrahdr/issues/10).
+To convert `LinearFloat` decode output to `RGB10A2` PQ/HLG, `RGB16` PQ, or `P010` (`PlanarCapturePlan`) — or to run explicit CMS ICC conversion and zero-reencode metadata reassembly — see the compiling example [`ultrahdr-rs/examples/format_conversions.rs`](https://github.com/imazen/ultrahdr/blob/main/ultrahdr-rs/examples/format_conversions.rs).
 
 Color spaces (`ColorPrimaries`):
 
-- BT.709 / sRGB
-- Display P3
-- BT.2020 / BT.2100
+- Native Ultra HDR working gamuts: BT.709 / sRGB, Display P3, BT.2020 / BT.2100
+- Additional explicit input gamuts (converted via `zenpixels-convert`): Adobe RGB, DCI-P3, BT.601, BT.470, SMPTE 240M, EBU 3213, and `ColorSpace::RgbCustom`
 
 Transfer functions (`TransferFunction`):
 
-- sRGB (IEC 61966-2-1)
-- PQ / ST.2084 (HDR10)
-- HLG (BT.2100)
-- Linear
+- Native: sRGB (IEC 61966-2-1), PQ / ST.2084 (HDR10), HLG (BT.2100), Linear
+- Additional explicit input transfers (converted via `zenpixels-convert`): BT.709, Gamma 2.2 / 2.8 / custom gamma, Adobe RGB, BT.601, BT.2020 10/12-bit
 
 Tone mapping curves (in `ultrahdr_core::color::tonemap`, gated by the `tonemap` feature):
 
@@ -332,8 +330,8 @@ This is a partial port aimed at the encode/decode and gain-map-application paths
 | Ultra HDR → HDR reconstruct | yes | yes |
 | Display boost parameter | yes | yes |
 | Adaptive tone mapping (fit a curve from existing HDR/SDR) | yes | no |
-| 10:10:10:2 / P010 pixel formats | tracked in [#10](https://github.com/imazen/ultrahdr/issues/10) | yes |
-| In-place metadata edit API | no | yes |
+| 10:10:10:2 / P010 pixel formats | yes (PQ/HLG input; output via `zenpixels-convert`) | yes |
+| In-place metadata edit API | zero-reencode reassembly (`encode_ultrahdr_with_metadata_policy`); no mutable handle | yes |
 | GPU acceleration | no | yes (OpenGL) |
 | Pure Rust, no C deps | yes | C++ |
 | WASM build target | yes (`ultrahdr-core`) | no |
@@ -349,13 +347,13 @@ Bit-exact `applyGain` and `applyGainCore` parity against libultrahdr and libavif
 - `tonemap` (default) — gates the `zentone` re-exports at the crate root and the `color::tonemap` module. Decoder-only consumers can build with `--no-default-features --features std` to drop the transitive `zentone` dep.
 - `tonemap-bt2446a` — exposes `Bt2446A`, `measure_content_light_level`, `measure_peak` and their types. Off by default.
 - `simd` — enables explicit SIMD via `archmage` / `magetypes` (NEON, SSE4, AVX2, AVX-512, WASM SIMD128).
-- `f16` — f16 (IEEE 754 half-precision) pixel support via the `half` crate. Default-off. Enables `RgbaF16`/`RgbF16` input and the `HdrOutputFormat::LinearF16` decode output; without it those formats are rejected with `Error::UnsupportedFormat`.
+- `f16` — f16 (IEEE 754 half-precision) pixel support via `zenpixels-convert`. Default-off. Enables `RgbaF16`/`RgbF16`/`GrayF16`/`GrayAF16` input and the `HdrOutputFormat::LinearF16` decode output; without it those formats are rejected with `Error::UnsupportedFormat`.
 - `resize` — compatibility feature that enables the optional `zenresize` dependency. The gain-map kernels use the same resampling with either setting.
 
 `ultrahdr-rs`:
 
 - `simd` — forwards to `ultrahdr-core/simd`.
-- `f16` — forwards to `ultrahdr-core/f16`. Enables `RgbaF16`/`RgbF16` input and `decode_hdr_with_format(boost, HdrOutputFormat::LinearF16)`. Default-off.
+- `f16` — forwards to `ultrahdr-core/f16`. Enables `RgbaF16`/`RgbF16`/`GrayF16`/`GrayAF16` input and `decode_hdr_with_format(boost, HdrOutputFormat::LinearF16)`. Default-off.
 - `tonemap-bt2446a` — adds `Decoder::decode_full_sdr` for HDR-to-SDR conversion with BT.2446 Method A. Off by default.
 - `__pixel-parity` — runs pixel-parity tests against the libultrahdr `ultrahdr_app` subprocess (CI only, requires the binary on `PATH`).
 - `zencodec` — opt-in `zencodec` trait integration for the unified codec dispatch in `zencodecs`.
@@ -369,14 +367,15 @@ Bit-exact `applyGain` and `applyGainCore` parity against libultrahdr and libavif
 
 ## Production supply chain
 
-Both crates use zenpixels for pixel and gain-map types, zencodec and zenmeta
-for shared metadata, and zenpixels-convert for HDR conversion.
-`ultrahdr-rs` uses zenjpeg for JPEG coding and moxcms to write built-in SDR ICC
-profiles. Zenjpeg also enables the converter’s moxcms backend for ICC color
-transforms. The converter uses once_cell's no-std support for shared caches.
-The direct external dependencies also include the pixel-buffer helpers
-bytemuck, imgref and rgb, num-traits for no-std math, thiserror for typed error
-derives, and optional half for f16 conversion.
+Both crates use `zenpixels` for pixel and gain-map types, `zencodec` and
+`zenmeta` for shared metadata, and `zenpixels-convert` for all pixel, transfer,
+gamut, planar, tone-map, and `f16` conversions. `ultrahdr-rs` uses `zenjpeg`
+for JPEG coding and `zenpixels-convert` (`cms-lcms` + `icc-db`) for ICC input
+transforms and Display P3 / BT.2020 ICC profile embedding; `moxcms` is retained
+solely for `get_icc_profile_for_gamut(Bt709)` until `zenpixels-convert` exports
+an sRGB ICC profile byte slice. The converter uses `once_cell`'s `no_std`
+support for shared caches. Direct external dependencies also include
+`bytemuck`, `imgref`, `rgb`, `num-traits` (`no_std` math), and `thiserror`.
 
 ## Acknowledgments
 
@@ -393,11 +392,18 @@ The wire format is also defined by ISO/IEC 21496-1 (Gain map metadata for image 
 - [`libultrahdr`](https://github.com/google/libultrahdr) (reference implementation)
 
 ## License & Support
-**Imazen Support:** Tier 3 — Best-Effort / Niche · **API (Semver):** Evolving
+**Imazen-Supported:** Tier 3 — Best-Effort / Niche · **API (Semver):** Evolving
 
-Sustainably maintained by [Imazen](https://www.imazen.io). Our business, for the last 15 years, has been entirely focused on providing reliable OSS libraries, tools, and imaging servers to developers. Need our dual-licensed `zen*` codecs or imaging servers in closed-source or SaaS projects? One [All Products Pack](https://www.imazen.io/pricing) commercial-permissive license covers all of them (starting at $1 for qualifying startups/OSS).
+Sustainably maintained by [Imazen](https://www.imazen.io). Our business, for the last 15 years, has been entirely focused on providing reliable OSS libraries, tools, and imaging servers to developers. Your support, through commercial licenses and support plans, enables this.
 
-Apache-2.0. See [`LICENSE`](https://github.com/imazen/ultrahdr/blob/main/LICENSE).
+**Engineering & QA:** `#![forbid(unsafe_code)]`, `no_std + alloc` (`ultrahdr-core`), x86/ARM/WASM CI, bidirectional `libultrahdr` pixel parity, semver-checked API snapshots.
+
+This workspace publishes two crates under separate licenses:
+
+- **`ultrahdr-core`** — **Apache-2.0**. See [`ultrahdr-core/LICENSE`](https://github.com/imazen/ultrahdr/blob/main/ultrahdr-core/LICENSE) (and repository root [`LICENSE`](https://github.com/imazen/ultrahdr/blob/main/LICENSE)).
+- **`ultrahdr-rs`** — dual-licensed under a [commercial permissive license](https://github.com/imazen/ultrahdr/blob/main/ultrahdr-rs/LICENSE-COMMERCIAL) (`LicenseRef-Imazen-Commercial`) or [AGPL-3.0-only](https://github.com/imazen/ultrahdr/blob/main/ultrahdr-rs/LICENSE-AGPL3):
+  - **Commercial permissive — All Products Pack ($1+):** For as little as $1 (startup/OSS tiers, sliding scale by org size, 40% off for charities), buy a permissive-style (Apache-ish) license to use **ALL** of our products — every `zen*` crate, [Imageflow](https://github.com/imazen/imageflow), and [ImageResizer](https://github.com/imazen/resizer) — in closed-source and SaaS projects with no source-sharing requirement. [Pricing & 60-day free trial →](https://www.imazen.io/pricing)
+  - **AGPL-3.0-only:** Free for open use; requires sharing source if you distribute or serve over a network/SaaS.
 
 ## AI-Generated Code Notice
 

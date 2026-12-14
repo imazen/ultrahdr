@@ -142,7 +142,7 @@ pub use zenpixels::PixelView as PixelSlice;
 /// Mutably borrowed pixel view.
 pub use zenpixels::PixelViewMut as PixelSliceMut;
 
-use zenpixels::{AlphaMode, ChannelOrder, ColorSpace, SignalRange};
+use zenpixels::{AlphaMode, ColorSpace, SignalRange};
 
 /// Build a pixel specification for the given layout, primaries and transfer.
 pub fn descriptor_for(
@@ -150,25 +150,19 @@ pub fn descriptor_for(
     primaries: ColorPrimaries,
     transfer: TransferFunction,
 ) -> zenpixels::PixelFormat {
-    let alpha = if format.order().has_alpha_slot() {
+    let alpha = if format.order().has_padding_slot() {
+        AlphaMode::Undefined
+    } else if format.order().has_alpha_slot() {
         AlphaMode::Straight
     } else {
         AlphaMode::None
     };
-    let color = if format.order() == ChannelOrder::Gray {
+    let color = if format.order().is_gray_family() {
         ColorSpace::gray(transfer, SignalRange::Full, alpha, None)
     } else {
         ColorSpace::rgb(primaries, transfer, SignalRange::Full, alpha, None)
     };
     zenpixels::PixelFormat::new_const(format, color)
-}
-
-pub(crate) fn pixel_primaries(spec: &zenpixels::PixelFormat) -> ColorPrimaries {
-    spec.primaries().unwrap_or(ColorPrimaries::Bt709)
-}
-
-pub(crate) fn pixel_transfer(spec: &zenpixels::PixelFormat) -> TransferFunction {
-    spec.transfer().unwrap_or(TransferFunction::Unknown)
 }
 
 /// Controls which metadata format(s) to embed in Ultra HDR output.
@@ -231,33 +225,34 @@ pub fn validate_ultrahdr_dimensions(width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-/// Reject pixel formats the kernels don't understand.
+/// Reject pixel layouts the kernels and internal converter do not accept.
 ///
-/// The gain map / tone mapping kernels accept `Rgba8`, `Rgb8`, `RgbaF32`,
-/// and `Gray8`. With the `f16` feature, `RgbaF16` and `RgbF16` are also
-/// accepted; without it they are rejected with [`Error::UnsupportedFormat`]
-/// (a loud error — never a silent decode-to-black). Everything else is
+/// Accepts packed RGB-family (`RGB`, `BGR`, `RGBA`, `BGRA`, `RGBX`, `BGRX`)
+/// and Gray-family (`Gray`, `GrayAlpha`) layouts in `u8`, `u16` (including
+/// `U10_LSB`, `U12_LSB`, `P010`, and `RGB565`), `RGB10A2`, and `f32`. With the
+/// `f16` feature, `f16` layouts (`RgbaF16`, `RgbF16`, `GrayF16`, `GrayAF16`)
+/// are also accepted; without it they are rejected with
+/// [`Error::UnsupportedFormat`] (a loud error — never a silent
+/// decode-to-black). Non-RGB/Gray layouts (such as `CMYK`, `Oklab`, `XYZ`) are
 /// always rejected.
 pub fn require_supported_format(format: PixelFormat) -> Result<()> {
-    match format {
-        PixelFormat::RGBA8 | PixelFormat::RGB8 | PixelFormat::RGBAF32 | PixelFormat::GRAY8 => {
-            Ok(())
-        }
-        #[cfg(feature = "f16")]
-        PixelFormat::RGBAF16 | PixelFormat::RGBF16 => Ok(()),
-        _ => Err(at!(Error::UnsupportedFormat(format))),
+    if crate::convert::is_supported_layout(format) {
+        Ok(())
+    } else {
+        Err(at!(Error::UnsupportedFormat(format)))
     }
 }
 
-/// Validate a [`PixelBuffer`] against ultrahdr-core's dimension caps and
-/// the kernels' format subset. Used at public entry points.
+/// Validate a [`PixelBuffer`] against ultrahdr-core's dimension caps,
+/// supported layouts, and explicit color-space requirements. Used at public
+/// entry points.
 pub fn validate_ultrahdr_image(buffer: &PixelBuffer) -> Result<()> {
     validate_ultrahdr_dimensions(buffer.width(), buffer.height())?;
     require_supported_spec(buffer.format())
 }
 
-/// Validate a [`PixelSlice`] against ultrahdr-core's dimension caps and
-/// the kernels' format subset.
+/// Validate a [`PixelSlice`] against ultrahdr-core's dimension caps,
+/// supported layouts, and explicit color-space requirements.
 pub fn validate_ultrahdr_slice(slice: &PixelSlice<'_>) -> Result<()> {
     validate_ultrahdr_dimensions(slice.width(), slice.height())?;
     require_supported_spec(slice.format())
@@ -265,11 +260,7 @@ pub fn validate_ultrahdr_slice(slice: &PixelSlice<'_>) -> Result<()> {
 
 fn require_supported_spec(spec: &zenpixels::PixelFormat) -> Result<()> {
     require_supported_format(spec.layout())?;
-    if (spec.is_rgb() || spec.is_gray()) && spec.range() == Some(SignalRange::Full) {
-        Ok(())
-    } else {
-        Err(at!(Error::UnsupportedFormat(spec.layout())))
-    }
+    crate::convert::validate_color(spec.color(), Some(spec))
 }
 
 /// Allocate a [`PixelBuffer`] for ultrahdr-core's kernels.
@@ -319,6 +310,27 @@ pub fn pixel_buffer_from_vec(
     require_supported_format(format)?;
     let desc = descriptor_for(format, primaries, transfer);
     PixelBuffer::from_bytes(data, width, height, desc).map_err(|e| at!(Error::from(e)))
+}
+
+/// Convert a multi-plane image ([`zenpixels::PlanarView`]) — such as 10-bit
+/// `P010` (PQ or HLG), NV12, YCbCr 4:2:0/4:2:2/4:4:4, planar RGB, or
+/// monochrome — into a linear-light `RGBAF32` [`PixelBuffer`] anchored at
+/// ITU-R BT.2408 diffuse white (`203 cd/m²`, `1.0` = SDR white).
+///
+/// Honors declared color primaries, transfer function, full/narrow signal
+/// range, YCbCr matrix coefficients, and chroma siting. Refuses untagged
+/// views, unknown primaries, unknown transfer functions, and unspecified
+/// YCbCr matrices rather than silently assuming color semantics.
+pub fn pixel_buffer_from_planar(planar: &zenpixels::PlanarView<'_>) -> Result<PixelBuffer> {
+    pixel_buffer_from_planar_with_stop(planar, enough::Unstoppable)
+}
+
+/// [`pixel_buffer_from_planar`] with cooperative cancellation.
+pub fn pixel_buffer_from_planar_with_stop(
+    planar: &zenpixels::PlanarView<'_>,
+    stop: impl enough::Stop,
+) -> Result<PixelBuffer> {
+    crate::convert::from_planar(planar, stop)
 }
 
 fn error_size_hint<E>(_: &E) -> usize {
@@ -707,7 +719,7 @@ mod tests {
         assert_eq!(buf.width(), 16);
         assert_eq!(buf.height(), 16);
         assert_eq!(buf.format().layout(), PixelFormat::RGBA8);
-        assert_eq!(pixel_primaries(buf.format()), ColorPrimaries::Bt709);
+        assert_eq!(buf.format().primaries(), Some(ColorPrimaries::Bt709));
 
         // Reject zero dimensions.
         assert!(

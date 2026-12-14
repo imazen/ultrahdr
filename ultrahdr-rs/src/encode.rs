@@ -1,5 +1,7 @@
 //! Ultra HDR encoder.
 
+use std::sync::Arc;
+
 use ultrahdr_core::color::tonemap::tonemap_image_to_srgb8_with_stop;
 
 use ultrahdr_core::gainmap::compute::{GainMapConfig, compute_gainmap};
@@ -7,10 +9,18 @@ use ultrahdr_core::{ColorPrimaries, Error, GainMapEncodingFormat, GainMapMetadat
 
 use ultrahdr_core::{PixelFormat, Stop, TransferFunction, Unstoppable};
 
-use ultrahdr_core::{GainMap, PixelBuffer, clone_pixel_buffer, pixel_buffer_from_vec};
+use ultrahdr_core::{
+    GainMap, PixelBuffer, clone_pixel_buffer, pixel_buffer_from_planar, pixel_buffer_from_vec,
+    require_supported_format, validate_ultrahdr_dimensions,
+};
 
 use whereat::at;
-use zenpixels::ColorSpace;
+use zenpixels::{
+    AlphaMode, Color, ColorSpace, DiffuseWhite, HlgRendering, PeakSource, PlanarView, SignalRange,
+};
+use zenpixels_convert::{
+    AlphaPolicy, ConvertError, ConvertPolicy, Lcms, PixelPlan, RowPlan, StopOnly,
+};
 
 use crate::jpeg::get_icc_profile_for_gamut;
 
@@ -227,10 +237,33 @@ impl Encoder {
         self
     }
 
+    /// Set the HDR input from a multi-plane image ([`PlanarView`]), such as
+    /// 10-bit `P010` PQ/HLG or planar YCbCr/RGB.
+    ///
+    /// Reconstructs and linearizes the planar view to BT.2408-anchored
+    /// `RGBAF32` (`1.0` = 203 nits), refusing untagged views, unknown
+    /// primaries/transfers, or unspecified YCbCr matrices.
+    pub fn set_hdr_planar(&mut self, planar: &PlanarView<'_>) -> Result<&mut Self> {
+        let image = pixel_buffer_from_planar(planar)?;
+        self.hdr_image = Some(image);
+        Ok(self)
+    }
+
     /// Set the SDR input image.
     pub fn set_sdr_image(&mut self, image: PixelBuffer) -> &mut Self {
         self.sdr_image = Some(image);
         self
+    }
+
+    /// Set the SDR input from a multi-plane image ([`PlanarView`]), such as
+    /// NV12 or YCbCr 4:2:0 sRGB.
+    ///
+    /// Reconstructs and linearizes the planar view, refusing untagged views,
+    /// unknown primaries/transfers, or unspecified YCbCr matrices.
+    pub fn set_sdr_planar(&mut self, planar: &PlanarView<'_>) -> Result<&mut Self> {
+        let image = pixel_buffer_from_planar(planar)?;
+        self.sdr_image = Some(image);
+        Ok(self)
     }
 
     /// Set a pre-compressed SDR JPEG.
@@ -356,15 +389,19 @@ impl Encoder {
             let (base_jpeg, gamut) = if let Some(ref compressed) = self.compressed_sdr {
                 (compressed.clone(), ColorPrimaries::Bt709)
             } else if let Some(ref sdr_img) = self.sdr_image {
-                let gamut = base_primaries(sdr_img);
-                (self.encode_base_jpeg(sdr_img, &stop)?, gamut)
+                let sdr_cms = normalize_cms_icc_if_needed(sdr_img, &stop)?;
+                let sdr_ref = sdr_cms.as_ref().unwrap_or(sdr_img);
+                let gamut = base_primaries(sdr_ref);
+                (self.encode_base_jpeg(sdr_ref, &stop)?, gamut)
             } else if let Some(ref hdr) = self.hdr_image {
+                let hdr_cms = normalize_cms_icc_if_needed(hdr, &stop)?;
+                let hdr_ref = hdr_cms.as_ref().unwrap_or(hdr);
                 let sdr_pixels =
-                    tonemap_image_to_srgb8_with_stop(hdr, ColorPrimaries::Bt709, &stop)?;
+                    tonemap_image_to_srgb8_with_stop(hdr_ref, ColorPrimaries::Bt709, &stop)?;
                 let sdr = pixel_buffer_from_vec(
                     sdr_pixels,
-                    hdr.width(),
-                    hdr.height(),
+                    hdr_ref.width(),
+                    hdr_ref.height(),
                     PixelFormat::RGBA8,
                     ColorPrimaries::Bt709,
                     TransferFunction::Srgb,
@@ -379,15 +416,21 @@ impl Encoder {
             return encode_ultrahdr(&base_jpeg, gainmap_jpeg, metadata, gamut);
         }
 
-        // Validate inputs
-        let hdr = self
+        // Validate inputs (and resolve non-substitutable ICC profiles via lcms)
+        let hdr_raw = self
             .hdr_image
             .as_ref()
             .ok_or_else(|| at!(Error::EncodeError("HDR image is required".into())))?;
+        let hdr_cms = normalize_cms_icc_if_needed(hdr_raw, &stop)?;
+        let hdr = hdr_cms.as_ref().unwrap_or(hdr_raw);
 
         // Generate or use provided SDR
         let sdr: PixelBuffer = if let Some(ref sdr_img) = self.sdr_image {
-            clone_pixel_buffer(sdr_img)
+            if let Some(converted) = normalize_cms_icc_if_needed(sdr_img, &stop)? {
+                converted
+            } else {
+                clone_pixel_buffer(sdr_img)
+            }
         } else {
             let sdr_pixels = tonemap_image_to_srgb8_with_stop(hdr, ColorPrimaries::Bt709, &stop)?;
             pixel_buffer_from_vec(
@@ -501,7 +544,7 @@ impl Encoder {
         }
     }
 
-    /// Encode base SDR image to JPEG.
+    /// Encode base SDR image to JPEG via `zenpixels-convert` + `zenjpeg`.
     fn encode_base_jpeg(&self, sdr: &PixelBuffer, stop: impl Stop) -> Result<Vec<u8>> {
         use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
 
@@ -511,50 +554,132 @@ impl Encoder {
             .encode_from_bytes(sdr.width(), sdr.height(), PixelLayout::Rgb8Srgb)
             .map_err(map_jpeg_encode_error)?;
         let pixels = sdr.as_view();
-        match pixels.format().layout() {
-            PixelFormat::RGB8 => {
-                for band in pixels.bands() {
-                    enc.push(
-                        band.as_bytes(),
-                        band.height() as usize,
-                        band.stride_bytes(),
-                        &stop,
-                    )
+        let dst_spec = ultrahdr_core::descriptor_for(
+            PixelFormat::RGB8,
+            base_primaries(sdr),
+            TransferFunction::Srgb,
+        );
+        let alpha = if pixels.format().color().alpha() == AlphaMode::Premultiplied {
+            AlphaPolicy::CompositeOnto(Color::BLACK)
+        } else {
+            AlphaPolicy::DiscardUnchecked
+        };
+        let mut policy = ConvertPolicy::codec_fit()
+            .with_alpha(alpha)
+            .with_diffuse_white(DiffuseWhite::BT2408)
+            .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT);
+        if matches!(pixels.format().color(), ColorSpace::Icc { .. }) {
+            policy = policy.with_cms(Arc::new(Lcms));
+        }
+        let plan =
+            RowPlan::build(pixels.format(), &dst_spec, &policy, None).map_err(map_convert_error)?;
+        if plan.is_identity() {
+            for band in pixels.bands() {
+                enc.push(
+                    band.as_bytes(),
+                    band.height() as usize,
+                    band.stride_bytes(),
+                    &stop,
+                )
+                .map_err(map_jpeg_encode_error)?;
+            }
+        } else {
+            let row_bytes = (sdr.width() as usize)
+                .checked_mul(3)
+                .ok_or_else(|| at!(Error::AllocationFailed(usize::MAX)))?;
+            let mut rgb_row = Vec::new();
+            rgb_row
+                .try_reserve_exact(row_bytes)
+                .map_err(|_| at!(Error::AllocationFailed(row_bytes)))?;
+            rgb_row.resize(row_bytes, 0);
+            for y in 0..pixels.height() {
+                stop.check().map_err(|r| at!(Error::Stopped(r)))?;
+                plan.convert_row(pixels.row(y), &mut rgb_row, pixels.width())
+                    .map_err(map_convert_error)?;
+                enc.push_packed(&rgb_row, &stop)
                     .map_err(map_jpeg_encode_error)?;
-                }
-            }
-            PixelFormat::RGBA8 => {
-                let row_bytes = sdr.width() as usize * 3;
-                let mut rgb = Vec::new();
-                rgb.try_reserve_exact(row_bytes)
-                    .map_err(|_| at!(Error::AllocationFailed(row_bytes)))?;
-                rgb.resize(row_bytes, 0);
-                for y in 0..pixels.height() {
-                    for (dst, src) in rgb
-                        .as_chunks_mut::<3>()
-                        .0
-                        .iter_mut()
-                        .zip(pixels.row(y).as_chunks::<4>().0)
-                    {
-                        *dst = [src[0], src[1], src[2]];
-                    }
-                    enc.push_packed(&rgb, &stop)
-                        .map_err(map_jpeg_encode_error)?;
-                }
-            }
-            format => {
-                return Err(at!(Error::EncodeError(format!(
-                    "Unsupported SDR pixel format: {format:?}"
-                ))));
             }
         }
         enc.finish().map_err(map_jpeg_encode_error)
     }
 }
 
+fn normalize_cms_icc_if_needed(buf: &PixelBuffer, stop: &impl Stop) -> Result<Option<PixelBuffer>> {
+    if !matches!(buf.format().color(), ColorSpace::Icc { .. }) {
+        return Ok(None);
+    }
+    validate_ultrahdr_dimensions(buf.width(), buf.height())?;
+    require_supported_format(buf.format().layout())?;
+    if ultrahdr_core::validate_ultrahdr_image(buf).is_ok() {
+        return Ok(None);
+    }
+    let target_alpha = match buf.format().color().alpha() {
+        AlphaMode::Straight => AlphaMode::Straight,
+        AlphaMode::Premultiplied => {
+            return Err(at!(Error::InvalidPixelData(
+                "premultiplied alpha ICC input is not supported".into(),
+            )));
+        }
+        _ => AlphaMode::Opaque,
+    };
+    let dst_spec = zenpixels::PixelFormat::new_const(
+        PixelFormat::RGBAF32,
+        ColorSpace::rgb(
+            base_primaries(buf),
+            TransferFunction::Linear,
+            SignalRange::Full,
+            target_alpha,
+            Some(DiffuseWhite::BT2408),
+        ),
+    );
+    let policy = ConvertPolicy::working_linear()
+        .with_diffuse_white(DiffuseWhite::BT2408)
+        .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT)
+        .with_cms(Arc::new(Lcms));
+    let pulse = StopOnly::borrowed(stop);
+    PixelPlan::convert_with_pulse(
+        &buf.as_view(),
+        &dst_spec,
+        &policy,
+        PeakSource::Measured,
+        Some(&pulse),
+    )
+    .map(Some)
+    .map_err(map_convert_error)
+}
+
+fn map_convert_error(err: zenpixels::At<ConvertError>) -> whereat::At<Error> {
+    match err.error() {
+        ConvertError::Cancelled(reason) => at!(Error::Stopped(*reason)),
+        ConvertError::AllocationFailed => at!(Error::AllocationFailed(0)),
+        _ => at!(Error::InvalidPixelData(err.to_string())),
+    }
+}
+
 fn base_primaries(buffer: &PixelBuffer) -> ColorPrimaries {
-    match *buffer.format().color() {
-        ColorSpace::Rgb { primaries, .. } => primaries,
+    let map = |p| match p {
+        ColorPrimaries::Bt709
+        | ColorPrimaries::Bt470Bg
+        | ColorPrimaries::Bt601
+        | ColorPrimaries::Smpte240M
+        | ColorPrimaries::Ebu3213 => ColorPrimaries::Bt709,
+        ColorPrimaries::DisplayP3 | ColorPrimaries::DciP3 => ColorPrimaries::DisplayP3,
+        _ => ColorPrimaries::Bt2020,
+    };
+    match buffer.format().color() {
+        ColorSpace::Rgb { primaries, .. } => map(*primaries),
+        ColorSpace::RgbCustom { .. } => ColorPrimaries::Bt2020,
+        ColorSpace::Icc {
+            profile,
+            color_channels,
+            intent,
+            ..
+        } if *color_channels != 1 => zenpixels::icc::IccIdentification::from_icc_for_intent(
+            profile,
+            *intent,
+            zenpixels::IccMatchTolerance::RelaxedTrc,
+        )
+        .map_or(ColorPrimaries::Bt2020, |id| map(id.primaries())),
         _ => ColorPrimaries::Bt709,
     }
 }

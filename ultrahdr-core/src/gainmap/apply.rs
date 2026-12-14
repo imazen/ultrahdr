@@ -10,7 +10,7 @@ use num_traits::Float;
 use alloc::boxed::Box;
 use alloc::vec;
 
-use crate::color::transfer::{srgb_eotf, srgb_oetf};
+use crate::convert::{linear_reader, linear_writer, map_err, try_rgba_f32_row};
 use crate::types::{
     Error, GainMap, GainMapMetadata, PixelBuffer, PixelFormat, PixelSlice, Result,
     TransferFunction, new_pixel_buffer, validate_gainmap_magnitude,
@@ -196,7 +196,7 @@ pub fn apply_gainmap_slice(
 
     let width = sdr.width();
     let height = sdr.height();
-    let sdr_primaries = crate::types::pixel_primaries(sdr.format());
+    let (sdr_plan, sdr_primaries, sdr_alpha) = linear_reader(sdr.format())?;
 
     // Calculate weight factor based on display capability
     let weight = calculate_weight(display_boost, metadata);
@@ -237,11 +237,33 @@ pub fn apply_gainmap_slice(
         )?,
     };
 
+    let out_plan = linear_writer(sdr_primaries, sdr_alpha, output.format())?;
+    let sdr_layout = sdr.format().layout();
+    let out_layout = output.format().layout();
+
     // Row-reusable scratch buffers
     let row_pixels = width as usize;
-    let mut sdr_row = vec![[0.0f32; 3]; row_pixels];
-    let mut gains_row = vec![[0.0f32; 3]; row_pixels];
-    let mut hdr_row = vec![[0.0f32; 3]; row_pixels];
+    let mut sdr_rgba = try_rgba_f32_row(width)?;
+    let mut hdr_rgba = if lut.is_some() {
+        try_rgba_f32_row(width)?
+    } else {
+        alloc::vec::Vec::new()
+    };
+    let mut sdr_row = if lut.is_some() {
+        vec![[0.0f32; 3]; row_pixels]
+    } else {
+        alloc::vec::Vec::new()
+    };
+    let mut gains_row = if lut.is_some() {
+        vec![[0.0f32; 3]; row_pixels]
+    } else {
+        alloc::vec::Vec::new()
+    };
+    let mut hdr_row = if lut.is_some() {
+        vec![[0.0f32; 3]; row_pixels]
+    } else {
+        alloc::vec::Vec::new()
+    };
 
     // Pre-broadcast metadata offsets into `[f32; 3]` arrays once per image.
     let base_offset = [
@@ -262,8 +284,13 @@ pub fn apply_gainmap_slice(
         // Check for cancellation once per row (not per pixel for performance)
         stop.check().map_err(|r| at!(Error::Stopped(r)))?;
 
-        read_sdr_row_linear(&sdr, y, &mut sdr_row);
-        let rgb = if let Some(lut) = &lut {
+        sdr_plan
+            .convert_row(sdr.row(y), bytemuck::cast_slice_mut(&mut sdr_rgba), width)
+            .map_err(|e| map_err(e, Some(sdr_layout)))?;
+        if let Some(lut) = &lut {
+            for (dst, src) in sdr_row.iter_mut().zip(sdr_rgba.iter()) {
+                *dst = [src[0], src[1], src[2]];
+            }
             sample_gainmap_row_lut(
                 gainmap,
                 lut,
@@ -280,11 +307,18 @@ pub fn apply_gainmap_slice(
                 alternate_offset,
                 &mut hdr_row,
             );
-            &hdr_row
+            for ((dst, rgb), src_a) in hdr_rgba.iter_mut().zip(hdr_row.iter()).zip(sdr_rgba.iter())
+            {
+                *dst = [rgb[0], rgb[1], rgb[2], src_a[3]];
+            }
+            out_plan
+                .convert_row(bytemuck::cast_slice(&hdr_rgba), out_slice.row_mut(y), width)
+                .map_err(|e| map_err(e, Some(out_layout)))?;
         } else {
-            &sdr_row
-        };
-        write_hdr_row(out_slice.row_mut(y), &sdr, y, rgb, output_format);
+            out_plan
+                .convert_row(bytemuck::cast_slice(&sdr_rgba), out_slice.row_mut(y), width)
+                .map_err(|e| map_err(e, Some(out_layout)))?;
+        }
     }
 
     drop(out_slice);
@@ -315,18 +349,6 @@ pub fn apply_gainmap_slice(
     }
 }
 
-/// Read a row of the SDR image into linear f32 RGB.
-///
-/// `out.len()` must equal `sdr.width() as usize`. Supports the pixel formats
-/// that the per-pixel `get_sdr_linear` supports — other formats yield
-/// `[0, 0, 0]` per-pixel as a fallback.
-fn read_sdr_row_linear(sdr: &PixelSlice<'_>, y: u32, out: &mut [[f32; 3]]) {
-    debug_assert_eq!(out.len(), sdr.width() as usize);
-    for (x, pixel) in out.iter_mut().enumerate() {
-        *pixel = get_sdr_linear(sdr, x as u32, y);
-    }
-}
-
 /// Sample a full row of gains from the gain map (Shepard's IDW, LUT-accelerated).
 ///
 /// `out.len()` must equal `img_width as usize`. Mono storage supplies the same
@@ -350,58 +372,6 @@ pub(crate) fn sample_gainmap_row_lut(
     match shepards {
         Some(shep) => sample_row_lut_int(gainmap, lut, shep, y, out),
         None => sample_row_lut_float(gainmap, lut, y, img_width, img_height, out),
-    }
-}
-
-/// Write one row in the requested format, converting alpha independently of RGB.
-fn write_hdr_row(
-    dst: &mut [u8],
-    base: &PixelSlice<'_>,
-    y: u32,
-    hdr_row: &[[f32; 3]],
-    format: HdrOutputFormat,
-) {
-    let src = base.row(y);
-    let copy_alpha = base.format().color().alpha() == zenpixels::AlphaMode::Straight;
-    for (x, &rgb) in hdr_row.iter().enumerate() {
-        let alpha = if copy_alpha {
-            match base.format().layout() {
-                PixelFormat::RGBA8 => f32::from(src[x * 4 + 3]) / 255.0,
-                PixelFormat::RGBAF32 => {
-                    let start = x * 16 + 12;
-                    f32::from_ne_bytes(src[start..start + 4].try_into().unwrap())
-                }
-                #[cfg(feature = "f16")]
-                PixelFormat::RGBAF16 => {
-                    let start = x * 8 + 6;
-                    half::f16::from_ne_bytes(src[start..start + 2].try_into().unwrap()).to_f32()
-                }
-                _ => 1.0,
-            }
-        } else {
-            1.0
-        };
-        match format {
-            HdrOutputFormat::LinearFloat => {
-                dst[x * 16..x * 16 + 16]
-                    .copy_from_slice(bytemuck::bytes_of(&[rgb[0], rgb[1], rgb[2], alpha]));
-            }
-            #[cfg(feature = "f16")]
-            HdrOutputFormat::LinearF16 => {
-                let bits =
-                    [rgb[0], rgb[1], rgb[2], alpha].map(|v| half::f16::from_f32(v).to_bits());
-                dst[x * 8..x * 8 + 8].copy_from_slice(bytemuck::bytes_of(&bits));
-            }
-            HdrOutputFormat::Srgb8 => {
-                let [r, g, b] = rgb.map(|v| (srgb_oetf(v.clamp(0.0, 1.0)) * 255.0).round() as u8);
-                dst[x * 4..x * 4 + 4].copy_from_slice(&[
-                    r,
-                    g,
-                    b,
-                    (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-                ]);
-            }
-        }
     }
 }
 
@@ -431,43 +401,6 @@ fn signed_weight(distance: f64, span: f64) -> f32 {
         (distance / -span).clamp(-1.0, 0.0) as f32
     } else {
         (distance / span).clamp(0.0, 1.0) as f32
-    }
-}
-
-/// Get linear RGB from SDR image.
-fn get_sdr_linear(sdr: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
-    let format = sdr.format().layout();
-    let row = sdr.row(y);
-    match format {
-        PixelFormat::RGBA8 | PixelFormat::RGB8 => {
-            let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };
-            let idx = (x as usize) * bpp;
-            let r = row[idx] as f32 / 255.0;
-            let g = row[idx + 1] as f32 / 255.0;
-            let b = row[idx + 2] as f32 / 255.0;
-            [srgb_eotf(r), srgb_eotf(g), srgb_eotf(b)]
-        }
-        PixelFormat::RGBAF32 => {
-            let idx = (x as usize) * 16;
-            let r = f32::from_ne_bytes([row[idx], row[idx + 1], row[idx + 2], row[idx + 3]]);
-            let g = f32::from_ne_bytes([row[idx + 4], row[idx + 5], row[idx + 6], row[idx + 7]]);
-            let b = f32::from_ne_bytes([row[idx + 8], row[idx + 9], row[idx + 10], row[idx + 11]]);
-            [r, g, b]
-        }
-        #[cfg(feature = "f16")]
-        PixelFormat::RGBAF16 | PixelFormat::RGBF16 => {
-            let bpp = if format == PixelFormat::RGBAF16 { 8 } else { 6 };
-            let idx = (x as usize) * bpp;
-            let r = half::f16::from_ne_bytes([row[idx], row[idx + 1]]).to_f32();
-            let g = half::f16::from_ne_bytes([row[idx + 2], row[idx + 3]]).to_f32();
-            let b = half::f16::from_ne_bytes([row[idx + 4], row[idx + 5]]).to_f32();
-            [r, g, b]
-        }
-        PixelFormat::GRAY8 => {
-            let v = row[x as usize] as f32 / 255.0;
-            [v, v, v]
-        }
-        _ => [0.0, 0.0, 0.0],
     }
 }
 

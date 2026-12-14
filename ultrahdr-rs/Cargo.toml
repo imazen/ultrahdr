@@ -3,7 +3,7 @@ name = "ultrahdr-rs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
 repository.workspace = true
 description = "Pure Rust Ultra HDR (JPEG with gain map) encoder/decoder"
 keywords = ["hdr", "jpeg", "gainmap", "ultrahdr", "image"]
@@ -33,7 +33,10 @@ zenmeta = { version = "0.1.0", default-features = false, features = ["xmp", "gai
 # Core gain map math and metadata
 ultrahdr-core = { workspace = true }
 
-# Color management
+# Color management — ONLY retained for `jpeg::get_icc_profile_for_gamut(Bt709)`
+# because zenpixels-convert 0.6.1 returns `SynthesizedIcc::NotNeeded` for sRGB
+# (`Cicp::SRGB`) and does not yet export an sRGB ICC profile byte slice.
+# All runtime pixel/ICC transforms use `zenpixels-convert` (`cms-lcms`).
 moxcms = { workspace = true }
 
 # Image buffer abstractions
@@ -111,7 +114,7 @@ f16 = ["ultrahdr-core/f16"]
 # one call). See the ultrahdr-core docs for the empirical citation.
 # Default-off to keep transitive deps minimal; opt-in for HDR→SDR display
 # paths.
-tonemap-bt2446a = ["ultrahdr-core/tonemap-bt2446a"]
+tonemap-bt2446a = ["ultrahdr-core/tonemap-bt2446a", "zenpixels-convert/bt2446a"]
 # Pixel-level parity tests against Google's `ultrahdr_app` subprocess. Gated
 # because the binary is not available on most developer machines; CI enables
 # this in the Gain Map Interop workflow where `ultrahdr_app` is installed.
@@ -139,4 +142,9 @@ workspace = true
 
 [dependencies.zenpixels]
 workspace = true
+
+[dependencies.zenpixels-convert]
+version = ">=0.6.1, <0.7.0"
+default-features = false
+features = ["cms-lcms", "icc-db"]
 

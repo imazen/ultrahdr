@@ -73,11 +73,13 @@ whereat::define_at_crate_info!();
 pub use ultrahdr_core::color;
 pub use ultrahdr_core::gainmap;
 // NOTE: `ultrahdr_core::metadata` is being retired as part of issue #8
-// — the canonical XMP / MPF / ISO-21496-1 APP2 container parsers live
-// in `zenjpeg::container::*` and `zencodec::gainmap::*`. Consumers of
-// `ultrahdr_rs::metadata::xmp::parse_xmp` should migrate to
-// `zenjpeg::container::xmp::parse_xmp`; `ultrahdr_rs::metadata::iso_jpeg::*`
-// helpers are superseded by `zencodec::gainmap::ISO_21496_1_PRIMARY_APP2_BODY`
+// — JPEG-specific framing/MPF lives in `zenjpeg::container::*`,
+// codec-agnostic ISO 21496-1 binary and `hdrgm` XMP codecs live in
+// `zenmeta::{gainmap, xmp::gainmap}`, and interchange DTOs live in
+// `zencodec::gainmap::*`. Consumers of `ultrahdr_rs::metadata::xmp::parse_xmp`
+// should migrate to `zenjpeg::container::xmp::parse_xmp` (or
+// `zenmeta::xmp::gainmap::parse_xmp`); `ultrahdr_rs::metadata::iso_jpeg::*`
+// helpers are superseded by `zenmeta::gainmap::ISO_21496_1_PRIMARY_APP2_BODY`
 // + a trivial `[FF E2, len_hi, len_lo]` wrap.
 
 // Re-export core types at crate root
@@ -85,7 +87,8 @@ pub use ultrahdr_core::{
     ColorPrimaries, Error, Fraction, GainMap, GainMapConfig, GainMapEncodingFormat,
     GainMapMetadata, HdrOutputFormat, Iso21496Format, PixelBuffer, PixelFormat, PixelSlice,
     PixelSliceMut, Result, Stop, StopReason, TransferFunction, Unstoppable, clone_pixel_buffer,
-    descriptor_for, limits, luminance, new_pixel_buffer, pixel_buffer_from_vec,
+    descriptor_for, limits, luminance, new_pixel_buffer, pixel_buffer_from_planar,
+    pixel_buffer_from_planar_with_stop, pixel_buffer_from_vec,
 };
 
 // This crate's additional modules

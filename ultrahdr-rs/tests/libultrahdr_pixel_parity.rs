@@ -501,3 +501,281 @@ fn hdr_decode_matches_libultrahdr() {
         failures.join("\n  ")
     );
 }
+
+// ---------------------------------------------------------------------------
+// #17 — Independent libultrahdr oracle parity for RGBA1010102 & P010 (PQ/HLG)
+// ---------------------------------------------------------------------------
+
+fn pack_rgb10a2(c: u32) -> [u8; 4] {
+    ((c & 0x3ff) | ((c & 0x3ff) << 10) | ((c & 0x3ff) << 20) | (3 << 30)).to_le_bytes()
+}
+
+fn split_pixels(w: u32, h: u32, left: &[u8], right: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h) as usize * left.len());
+    for _ in 0..h {
+        for x in 0..w {
+            out.extend_from_slice(if x < w / 2 { left } else { right });
+        }
+    }
+    out
+}
+
+fn read_f16_r(raw: &[u8], w: u32, x: u32, y: u32) -> f32 {
+    let i = ((y * w + x) as usize) * 8;
+    half::f16::from_le_bytes([raw[i], raw[i + 1]]).to_f32()
+}
+
+fn read_f32_r(buf: &ultrahdr_rs::PixelBuffer, x: u32, y: u32) -> f32 {
+    let v = buf.as_view();
+    let row = v.row(y);
+    let o = x as usize * 16;
+    f32::from_ne_bytes(row[o..o + 4].try_into().unwrap())
+}
+
+struct OracleCase<'a> {
+    label: &'a str,
+    raw_hdr: &'a [u8],
+    raw_sdr: &'a [u8],
+    our_jpg: &'a [u8],
+    fmt_flag: &'a str,   // "5"=RGBA1010102, "0"=P010
+    tf_flag: &'a str,    // "2"=PQ, "1"=HLG
+    range_flag: &'a str, // "1"=full, "0"=narrow
+}
+
+fn assert_bidirectional_oracle(case: &OracleCase<'_>) {
+    let (w, h, exp_l, exp_r) = (64u32, 64u32, 1.0f32, 1000.0 / 203.0);
+    let bin = ultrahdr_app();
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    // (a) Probe & decode OUR Ultra HDR JPEG with libultrahdr
+    let our_jpg = tmp.path().join("ours.jpg");
+    let our_dec = tmp.path().join("ours_dec.f16");
+    std::fs::write(&our_jpg, case.our_jpg).unwrap();
+    let probe = Command::new(&bin)
+        .args(["-m", "1", "-P", "-j"])
+        .arg(&our_jpg)
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "{}: probe failed: {}",
+        case.label,
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let dec_st = Command::new(&bin)
+        .args(["-m", "1", "-j"])
+        .arg(&our_jpg)
+        .args(["-o", "0", "-O", "4", "-z"])
+        .arg(&our_dec)
+        .status()
+        .unwrap();
+    assert!(
+        dec_st.success(),
+        "{}: libultrahdr decode failed",
+        case.label
+    );
+    let lib_raw = std::fs::read(&our_dec).unwrap();
+    let (ll, lr) = (
+        read_f16_r(&lib_raw, w, w / 4, h / 2),
+        read_f16_r(&lib_raw, w, 3 * w / 4, h / 2),
+    );
+    assert!(
+        (ll - exp_l).abs() < 0.25 && (lr - exp_r).abs() < 0.45,
+        "{}: ours->lib l={ll:.3} r={lr:.3}",
+        case.label
+    );
+
+    // (b) Encode the exact same raw files with libultrahdr, decode with our Decoder
+    let hdr_p = tmp.path().join("hdr.raw");
+    let sdr_p = tmp.path().join("sdr.raw");
+    let lib_jpg = tmp.path().join("lib.jpg");
+    std::fs::write(&hdr_p, case.raw_hdr).unwrap();
+    std::fs::write(&sdr_p, case.raw_sdr).unwrap();
+    let enc = Command::new(&bin)
+        .args(["-m", "0", "-p"])
+        .arg(&hdr_p)
+        .args(["-y"])
+        .arg(&sdr_p)
+        .args([
+            "-w",
+            "64",
+            "-h",
+            "64",
+            "-a",
+            case.fmt_flag,
+            "-b",
+            "3",
+            "-C",
+            "2",
+            "-c",
+            "0",
+            "-t",
+            case.tf_flag,
+            "-R",
+            case.range_flag,
+            "-s",
+            "1",
+            "-q",
+            "95",
+            "-Q",
+            "95",
+            "-z",
+        ])
+        .arg(&lib_jpg)
+        .output()
+        .unwrap();
+    assert!(
+        enc.status.success(),
+        "{}: libultrahdr encode failed: {}",
+        case.label,
+        String::from_utf8_lossy(&enc.stderr)
+    );
+    let lib_bytes = std::fs::read(&lib_jpg).unwrap();
+    let dec = Decoder::new(&lib_bytes).expect("parse libultrahdr JPEG");
+    let boost = 2.0f32
+        .powf((dec.metadata().unwrap().alternate_hdr_headroom().to_f64() as f32).max(0.0))
+        .max(1.0);
+    let out = dec.decode_hdr(boost).expect("decode_hdr on lib.jpg");
+    let (ol, or) = (
+        read_f32_r(&out, w / 4, h / 2),
+        read_f32_r(&out, 3 * w / 4, h / 2),
+    );
+    assert!(
+        (ol - exp_l).abs() < 0.25 && (or - exp_r).abs() < 0.45,
+        "{}: lib->ours l={ol:.3} r={or:.3}",
+        case.label
+    );
+}
+
+#[test]
+fn rgba1010102_and_p010_pq_hlg_match_libultrahdr_oracle() {
+    use zenpixels::{
+        AlphaMode, BitPacking, ChromaSiting, ColorSpace, HlgMode, MatrixCoefficients, PlanarView,
+        PlaneFormat, PlaneRole, PlaneView, Primaries, SampleType, SignalRange, Transfer,
+    };
+    let (w, h) = (64u32, 64u32);
+    let sdr_raw = vec![255u8; (w * h * 4) as usize];
+    let mk_sdr = || {
+        ultrahdr_rs::pixel_buffer_from_vec(
+            sdr_raw.clone(),
+            w,
+            h,
+            ultrahdr_rs::PixelFormat::RGBA8,
+            ultrahdr_rs::ColorPrimaries::Bt709,
+            ultrahdr_rs::TransferFunction::Srgb,
+        )
+        .unwrap()
+    };
+    let pq203 = ultrahdr_core::color::transfer::pq_oetf(203.0 / 10000.0);
+    let pq1000 = ultrahdr_core::color::transfer::pq_oetf(1000.0 / 10000.0);
+
+    // Packed RGB10A2 (PQ + HLG)
+    for (label, tf, tf_flag, cl, cr) in [
+        (
+            "RGB10A2-PQ",
+            ultrahdr_rs::TransferFunction::Pq,
+            "2",
+            (pq203 * 1023.0).round() as u32,
+            (pq1000 * 1023.0).round() as u32,
+        ),
+        (
+            "RGB10A2-HLG",
+            ultrahdr_rs::TransferFunction::Hlg(HlgMode::Scene),
+            "1",
+            (0.75f32 * 1023.0).round() as u32,
+            1023,
+        ),
+    ] {
+        let hdr_raw = split_pixels(w, h, &pack_rgb10a2(cl), &pack_rgb10a2(cr));
+        let hdr = ultrahdr_rs::pixel_buffer_from_vec(
+            hdr_raw.clone(),
+            w,
+            h,
+            ultrahdr_rs::PixelFormat::RGB10A2,
+            ultrahdr_rs::ColorPrimaries::Bt2020,
+            tf,
+        )
+        .unwrap();
+        let mut enc = ultrahdr_rs::Encoder::new();
+        enc.set_hdr_image(hdr)
+            .set_sdr_image(mk_sdr())
+            .set_gainmap_scale(1)
+            .set_quality(95, 95);
+        let jpg = enc.encode().expect(label);
+        assert_bidirectional_oracle(&OracleCase {
+            label,
+            raw_hdr: &hdr_raw,
+            raw_sdr: &sdr_raw,
+            our_jpg: &jpg,
+            fmt_flag: "5",
+            tf_flag,
+            range_flag: "1",
+        });
+    }
+
+    // Planar P010 (PQ + HLG narrow)
+    let y_fmt = PlaneFormat::new(PlaneRole::Y, SampleType::U16)
+        .try_with_packing(BitPacking::P010)
+        .unwrap();
+    let uv_fmt = PlaneFormat::new(PlaneRole::CbCr, SampleType::U16)
+        .try_with_packing(BitPacking::P010)
+        .unwrap()
+        .try_with_subsampling(2, 2)
+        .unwrap();
+    let uv_bytes: Vec<u8> = (0..(w / 2) * (h / 2) * 2)
+        .flat_map(|_| (512u16 << 6).to_le_bytes())
+        .collect();
+    for (label, tf, tf_flag, yl, yr) in [
+        (
+            "P010-PQ-narrow",
+            Transfer::Pq,
+            "2",
+            (64.0 + 876.0 * pq203).round() as u16,
+            (64.0 + 876.0 * pq1000).round() as u16,
+        ),
+        (
+            "P010-HLG-narrow",
+            Transfer::Hlg(HlgMode::Scene),
+            "1",
+            721,
+            940,
+        ),
+    ] {
+        let y_bytes = split_pixels(w, h, &(yl << 6).to_le_bytes(), &(yr << 6).to_le_bytes());
+        let p010_raw = [y_bytes.as_slice(), uv_bytes.as_slice()].concat();
+        let pv = PlanarView::new(
+            w,
+            h,
+            &[
+                PlaneView::new(&y_bytes, w, h, w as usize * 2, y_fmt).unwrap(),
+                PlaneView::new(&uv_bytes, w / 2, h / 2, w as usize * 2, uv_fmt).unwrap(),
+            ],
+        )
+        .unwrap()
+        .with_color(ColorSpace::rgb(
+            Primaries::Bt2020,
+            tf,
+            SignalRange::Narrow,
+            AlphaMode::None,
+            None,
+        ))
+        .with_matrix_coefficients(MatrixCoefficients::BT2020_NCL)
+        .with_chroma_siting(ChromaSiting::TopLeft);
+        let mut enc = ultrahdr_rs::Encoder::new();
+        enc.set_hdr_planar(&pv)
+            .expect(label)
+            .set_sdr_image(mk_sdr())
+            .set_gainmap_scale(1)
+            .set_quality(95, 95);
+        let jpg = enc.encode().expect(label);
+        assert_bidirectional_oracle(&OracleCase {
+            label,
+            raw_hdr: &p010_raw,
+            raw_sdr: &sdr_raw,
+            our_jpg: &jpg,
+            fmt_flag: "0",
+            tf_flag,
+            range_flag: "0",
+        });
+    }
+}

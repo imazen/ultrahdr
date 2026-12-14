@@ -10,11 +10,9 @@ use num_traits::Float;
 use alloc::vec;
 
 use crate::color::gamut::rgb_to_luminance;
-
-use crate::color::transfer::{hlg_eotf, pq_eotf, srgb_eotf};
-use crate::types::TransferFunction;
+use crate::convert::{linear_reader, map_err, try_rgba_f32_row};
 use crate::types::{
-    ColorPrimaries, Error, GainMap, GainMapMetadata, PixelBuffer, PixelFormat, PixelSlice, Result,
+    ColorPrimaries, Error, GainMap, GainMapMetadata, PixelBuffer, PixelSlice, Result,
 };
 use enough::Stop;
 use whereat::at;
@@ -316,12 +314,14 @@ fn compute_luminance_gainmap(
     let mut gainmap = GainMap::new(gm_width, gm_height)?;
     let hdr_w = hdr.width();
     let hdr_h = hdr.height();
-    let hdr_gamut = crate::types::pixel_primaries(hdr.format());
-    let sdr_gamut = crate::types::pixel_primaries(sdr.format());
+    let (hdr_plan, hdr_gamut, _) = linear_reader(hdr.format())?;
+    let (sdr_plan, sdr_gamut, _) = linear_reader(sdr.format())?;
 
-    // Materialize one gain-map row's worth of subsampled HDR + SDR linear RGB,
-    // then delegate quantization to `compute_gain_row`. Three channels —
-    // luminance is gamut-derived from RGB inside the row kernel.
+    // Convert only the sampled rows on demand via zenpixels-convert, then
+    // delegate quantization to `compute_gain_row`. Three channels — luminance
+    // is gamut-derived from RGB inside the row kernel.
+    let mut hdr_rgba = try_rgba_f32_row(hdr_w)?;
+    let mut sdr_rgba = try_rgba_f32_row(hdr_w)?;
     let row_len = gm_width as usize * 3;
     let mut hdr_row_rgb = vec![0.0f32; row_len];
     let mut sdr_row_rgb = vec![0.0f32; row_len];
@@ -331,12 +331,18 @@ fn compute_luminance_gainmap(
         // Check for cancellation once per row
         stop.check().map_err(|r| at!(Error::Stopped(r)))?;
 
-        // Sample center pixel of each block on this row.
+        // Convert and sample the center row/column of each block.
         let y = (gy * scale + scale / 2).min(hdr_h - 1);
+        hdr_plan
+            .convert_row(hdr.row(y), bytemuck::cast_slice_mut(&mut hdr_rgba), hdr_w)
+            .map_err(|e| map_err(e, Some(hdr.format().layout())))?;
+        sdr_plan
+            .convert_row(sdr.row(y), bytemuck::cast_slice_mut(&mut sdr_rgba), hdr_w)
+            .map_err(|e| map_err(e, Some(sdr.format().layout())))?;
         for gx in 0..gm_width {
-            let x = (gx * scale + scale / 2).min(hdr_w - 1);
-            let hdr_rgb = get_linear_rgb(hdr, x, y);
-            let sdr_rgb = get_linear_rgb(sdr, x, y);
+            let x = (gx * scale + scale / 2).min(hdr_w - 1) as usize;
+            let hdr_rgb = hdr_rgba[x];
+            let sdr_rgb = sdr_rgba[x];
             let off = gx as usize * 3;
             hdr_row_rgb[off] = hdr_rgb[0];
             hdr_row_rgb[off + 1] = hdr_rgb[1];
@@ -476,6 +482,10 @@ fn compute_multichannel_gainmap(
     let mut gainmap = GainMap::new_multichannel(gm_width, gm_height)?;
     let hdr_w = hdr.width();
     let hdr_h = hdr.height();
+    let (hdr_plan, _, _) = linear_reader(hdr.format())?;
+    let (sdr_plan, _, _) = linear_reader(sdr.format())?;
+    let mut hdr_rgba = try_rgba_f32_row(hdr_w)?;
+    let mut sdr_rgba = try_rgba_f32_row(hdr_w)?;
 
     let log_min = config.min_boost.ln();
     let log_max = config.max_boost.ln();
@@ -485,12 +495,18 @@ fn compute_multichannel_gainmap(
         // Check for cancellation once per row
         stop.check().map_err(|r| at!(Error::Stopped(r)))?;
 
-        for gx in 0..gm_width {
-            let x = (gx * scale + scale / 2).min(hdr_w - 1);
-            let y = (gy * scale + scale / 2).min(hdr_h - 1);
+        let y = (gy * scale + scale / 2).min(hdr_h - 1);
+        hdr_plan
+            .convert_row(hdr.row(y), bytemuck::cast_slice_mut(&mut hdr_rgba), hdr_w)
+            .map_err(|e| map_err(e, Some(hdr.format().layout())))?;
+        sdr_plan
+            .convert_row(sdr.row(y), bytemuck::cast_slice_mut(&mut sdr_rgba), hdr_w)
+            .map_err(|e| map_err(e, Some(sdr.format().layout())))?;
 
-            let hdr_rgb = get_linear_rgb(hdr, x, y);
-            let sdr_rgb = get_linear_rgb(sdr, x, y);
+        for gx in 0..gm_width {
+            let x = (gx * scale + scale / 2).min(hdr_w - 1) as usize;
+            let hdr_rgb = hdr_rgba[x];
+            let sdr_rgb = sdr_rgba[x];
 
             for c in 0..3 {
                 let encoded = compute_and_encode_gain(
@@ -511,85 +527,12 @@ fn compute_multichannel_gainmap(
     Ok(gainmap)
 }
 
-/// Apply EOTF to a float-domain RGB triple based on the descriptor's transfer.
-///
-/// Used for f32 / f16 inputs where the pixel values aren't bytes — PQ and
-/// HLG-encoded floats are common in HDR pipelines (Apple `kCGColorSpacePQ`,
-/// EXR with non-linear transfer, GPU compositors). `Linear` passes through.
-/// `Srgb` runs the EOTF directly on the float values.
-#[inline]
-fn apply_transfer_to_linear(rgb: [f32; 3], transfer: TransferFunction) -> [f32; 3] {
-    match transfer {
-        TransferFunction::Linear => rgb,
-        TransferFunction::Srgb => [srgb_eotf(rgb[0]), srgb_eotf(rgb[1]), srgb_eotf(rgb[2])],
-        TransferFunction::Pq => [pq_eotf(rgb[0]), pq_eotf(rgb[1]), pq_eotf(rgb[2])],
-        TransferFunction::Hlg(_) => [
-            // hlg_eotf returns nits at 1000-nit peak; normalize to SDR-relative.
-            hlg_eotf(rgb[0], 1000.0) / 1000.0,
-            hlg_eotf(rgb[1], 1000.0) / 1000.0,
-            hlg_eotf(rgb[2], 1000.0) / 1000.0,
-        ],
-        _ => rgb,
-    }
-}
-
-/// Extract linear RGB `[0,1]` from a pixel slice at the given pixel position.
-///
-/// Applies the appropriate EOTF conversion (sRGB, PQ, HLG) based on the
-/// image's declared transfer function.
-fn get_linear_rgb(img: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
-    let spec = img.format();
-    let format = spec.layout();
-    let transfer = crate::types::pixel_transfer(spec);
-    let row = img.row(y);
-    match format {
-        PixelFormat::RGBA8 | PixelFormat::RGB8 => {
-            let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };
-            let idx = x as usize * bpp;
-            let r = row[idx] as f32 / 255.0;
-            let g = row[idx + 1] as f32 / 255.0;
-            let b = row[idx + 2] as f32 / 255.0;
-
-            // Apply EOTF based on transfer function
-            match transfer {
-                TransferFunction::Srgb => [srgb_eotf(r), srgb_eotf(g), srgb_eotf(b)],
-                TransferFunction::Linear => [r, g, b],
-                _ => [srgb_eotf(r), srgb_eotf(g), srgb_eotf(b)], // Assume sRGB for 8-bit
-            }
-        }
-
-        PixelFormat::RGBAF32 => {
-            let idx = x as usize * 16;
-            let r = f32::from_ne_bytes(row[idx..idx + 4].try_into().unwrap());
-            let g = f32::from_ne_bytes(row[idx + 4..idx + 8].try_into().unwrap());
-            let b = f32::from_ne_bytes(row[idx + 8..idx + 12].try_into().unwrap());
-            apply_transfer_to_linear([r, g, b], transfer)
-        }
-
-        #[cfg(feature = "f16")]
-        PixelFormat::RGBAF16 | PixelFormat::RGBF16 => {
-            let bpp = if format == PixelFormat::RGBAF16 { 8 } else { 6 };
-            let idx = x as usize * bpp;
-            let r = half::f16::from_ne_bytes([row[idx], row[idx + 1]]).to_f32();
-            let g = half::f16::from_ne_bytes([row[idx + 2], row[idx + 3]]).to_f32();
-            let b = half::f16::from_ne_bytes([row[idx + 4], row[idx + 5]]).to_f32();
-            apply_transfer_to_linear([r, g, b], transfer)
-        }
-
-        PixelFormat::GRAY8 => {
-            let v = row[x as usize] as f32 / 255.0;
-            let linear = srgb_eotf(v);
-            [linear, linear, linear]
-        }
-        _ => [0.0, 0.0, 0.0],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ColorPrimaries;
-    use crate::types::new_pixel_buffer;
+    use crate::color::transfer::srgb_eotf;
+    use crate::types::{PixelFormat, TransferFunction, new_pixel_buffer};
 
     #[test]
     fn test_gainmap_config_default() {
@@ -952,23 +895,39 @@ mod tests {
         let sdr_slice = sdr.as_view();
         let w = hdr_slice.width() as usize;
         let h = hdr_slice.height() as usize;
+        let (hdr_plan, hdr_gamut, _) = linear_reader(hdr_slice.format()).unwrap();
+        let (sdr_plan, sdr_gamut, _) = linear_reader(sdr_slice.format()).unwrap();
+        let mut hdr_rgba = try_rgba_f32_row(hdr_slice.width()).unwrap();
+        let mut sdr_rgba = try_rgba_f32_row(sdr_slice.width()).unwrap();
         let mut min_max = (f32::MAX, f32::MIN);
         let mut row_bytes = vec![0u8; w];
         let mut hdr_row_rgb = vec![0.0f32; w * 3];
         let mut sdr_row_rgb = vec![0.0f32; w * 3];
         for y in 0..h {
+            hdr_plan
+                .convert_row(
+                    hdr_slice.row(y as u32),
+                    bytemuck::cast_slice_mut(&mut hdr_rgba),
+                    w as u32,
+                )
+                .unwrap();
+            sdr_plan
+                .convert_row(
+                    sdr_slice.row(y as u32),
+                    bytemuck::cast_slice_mut(&mut sdr_rgba),
+                    w as u32,
+                )
+                .unwrap();
             for x in 0..w {
-                let h_rgb = get_linear_rgb(&hdr_slice, x as u32, y as u32);
-                let s_rgb = get_linear_rgb(&sdr_slice, x as u32, y as u32);
-                hdr_row_rgb[x * 3..x * 3 + 3].copy_from_slice(&h_rgb);
-                sdr_row_rgb[x * 3..x * 3 + 3].copy_from_slice(&s_rgb);
+                hdr_row_rgb[x * 3..x * 3 + 3].copy_from_slice(&hdr_rgba[x][..3]);
+                sdr_row_rgb[x * 3..x * 3 + 3].copy_from_slice(&sdr_rgba[x][..3]);
             }
             compute_gain_row(
                 &hdr_row_rgb,
                 &sdr_row_rgb,
                 3,
-                crate::types::pixel_primaries(hdr_slice.format()),
-                crate::types::pixel_primaries(sdr_slice.format()),
+                hdr_gamut,
+                sdr_gamut,
                 &mut row_bytes,
                 &config,
                 &mut min_max,

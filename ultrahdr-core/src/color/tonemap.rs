@@ -35,7 +35,6 @@
 use num_traits::Float;
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use enough::{Stop, Unstoppable};
@@ -43,6 +42,7 @@ use whereat::at;
 
 use crate::color::gamut::{convert_gamut, rgb_to_luminance, soft_clip_gamut};
 use crate::color::transfer::{hlg_eotf, pq_eotf, srgb_eotf, srgb_oetf};
+use crate::convert::{linear_reader, linear_writer, map_err, try_rgba_f32_row};
 use crate::types::{
     ColorPrimaries, Error, GainMap, GainMapMetadata, PixelBuffer, PixelSlice, Result,
     TransferFunction, new_pixel_buffer,
@@ -459,6 +459,9 @@ impl AdaptiveTonemapper {
 
         let width = hdr_slice.width();
         let height = hdr_slice.height();
+        let (hdr_plan, _, _) = linear_reader(hdr_slice.format())?;
+        let mut hdr_rgba = try_rgba_f32_row(width)?;
+        let mut sdr_rgba = try_rgba_f32_row(width)?;
 
         let mut output = new_pixel_buffer(
             width,
@@ -467,23 +470,30 @@ impl AdaptiveTonemapper {
             ColorPrimaries::Bt709,
             TransferFunction::Srgb,
         )?;
+        let out_plan = linear_writer(
+            ColorPrimaries::Bt709,
+            zenpixels::AlphaMode::Opaque,
+            output.format(),
+        )?;
+        let hdr_layout = hdr_slice.format().layout();
+        let out_layout = output.format().layout();
         let mut out_mut = output.as_view_mut();
 
         for y in 0..height {
-            let out_row = out_mut.row_mut(y);
-            for x in 0..width {
-                let hdr_linear = get_linear_rgb(&hdr_slice, x, y);
-                let sdr_linear = self.tonemap_pixel(hdr_linear);
-
-                let out_idx = (x as usize) * 4;
-                out_row[out_idx] =
-                    (srgb_oetf(sdr_linear[0]) * 255.0).round().clamp(0.0, 255.0) as u8;
-                out_row[out_idx + 1] =
-                    (srgb_oetf(sdr_linear[1]) * 255.0).round().clamp(0.0, 255.0) as u8;
-                out_row[out_idx + 2] =
-                    (srgb_oetf(sdr_linear[2]) * 255.0).round().clamp(0.0, 255.0) as u8;
-                out_row[out_idx + 3] = 255;
+            hdr_plan
+                .convert_row(
+                    hdr_slice.row(y),
+                    bytemuck::cast_slice_mut(&mut hdr_rgba),
+                    width,
+                )
+                .map_err(|e| map_err(e, Some(hdr_layout)))?;
+            for (dst, src) in sdr_rgba.iter_mut().zip(hdr_rgba.iter()) {
+                let sdr_linear = self.tonemap_pixel([src[0], src[1], src[2]]);
+                *dst = [sdr_linear[0], sdr_linear[1], sdr_linear[2], 1.0];
             }
+            out_plan
+                .convert_row(bytemuck::cast_slice(&sdr_rgba), out_mut.row_mut(y), width)
+                .map_err(|e| map_err(e, Some(out_layout)))?;
         }
 
         drop(out_mut);
@@ -505,6 +515,9 @@ impl AdaptiveTonemapper {
         crate::types::validate_gainmap_magnitude(metadata)?;
         let width = hdr_slice.width();
         let height = hdr_slice.height();
+        let (hdr_plan, _, _) = linear_reader(hdr_slice.format())?;
+        let mut hdr_rgba = try_rgba_f32_row(width)?;
+        let mut sdr_rgba = try_rgba_f32_row(width)?;
 
         let mut output = new_pixel_buffer(
             width,
@@ -513,14 +526,26 @@ impl AdaptiveTonemapper {
             ColorPrimaries::Bt709,
             TransferFunction::Srgb,
         )?;
+        let out_plan = linear_writer(
+            ColorPrimaries::Bt709,
+            zenpixels::AlphaMode::Opaque,
+            output.format(),
+        )?;
+        let hdr_layout = hdr_slice.format().layout();
+        let out_layout = output.format().layout();
         let mut out_mut = output.as_view_mut();
 
         for y in 0..height {
-            let out_row = out_mut.row_mut(y);
-            for x in 0..width {
-                let hdr_linear = get_linear_rgb(&hdr_slice, x, y);
-
-                let gain = sample_gainmap_at(gainmap, metadata, x, y, width, height);
+            hdr_plan
+                .convert_row(
+                    hdr_slice.row(y),
+                    bytemuck::cast_slice_mut(&mut hdr_rgba),
+                    width,
+                )
+                .map_err(|e| map_err(e, Some(hdr_layout)))?;
+            for (x, (dst, src)) in sdr_rgba.iter_mut().zip(hdr_rgba.iter()).enumerate() {
+                let hdr_linear = [src[0], src[1], src[2]];
+                let gain = sample_gainmap_at(gainmap, metadata, x as u32, y, width, height);
 
                 // `gain` is already finite and `>= 2^-30` per `decode_gain_value`'s
                 // clamp; guard against division by an effective zero anyway so a
@@ -537,15 +562,11 @@ impl AdaptiveTonemapper {
                         / safe(gain[2])
                         - metadata.channel(2).base_offset().to_f32(),
                 ];
-
-                let out_idx = (x as usize) * 4;
-                out_row[out_idx] = (srgb_oetf(sdr_linear[0].clamp(0.0, 1.0)) * 255.0).round() as u8;
-                out_row[out_idx + 1] =
-                    (srgb_oetf(sdr_linear[1].clamp(0.0, 1.0)) * 255.0).round() as u8;
-                out_row[out_idx + 2] =
-                    (srgb_oetf(sdr_linear[2].clamp(0.0, 1.0)) * 255.0).round() as u8;
-                out_row[out_idx + 3] = 255;
+                *dst = [sdr_linear[0], sdr_linear[1], sdr_linear[2], 1.0];
             }
+            out_plan
+                .convert_row(bytemuck::cast_slice(&sdr_rgba), out_mut.row_mut(y), width)
+                .map_err(|e| map_err(e, Some(out_layout)))?;
         }
 
         drop(out_mut);
@@ -600,18 +621,41 @@ impl AdaptiveTonemapper {
             1
         };
 
-        // Collect (hdr_luminance, sdr_luminance) pairs
+        // Collect (hdr_luminance, sdr_luminance) pairs using row-level conversion
+        let (hdr_plan, _, _) = linear_reader(hdr.format())?;
+        let (sdr_plan, _, _) = linear_reader(sdr.format())?;
+        let mut hdr_row = try_rgba_f32_row(hdr.width())?;
+        let mut sdr_row = try_rgba_f32_row(sdr.width())?;
+        let mut cached_y: Option<u32> = None;
+
         let mut pairs: Vec<(f32, f32)> = Vec::with_capacity(total_pixels / step);
         let mut max_hdr = 0.0f32;
         let mut saturation_sum = 0.0f32;
         let mut saturation_count = 0usize;
 
         for i in (0..total_pixels).step_by(step.max(1)) {
-            let x = (i % width) as u32;
+            let x = i % width;
             let y = (i / width) as u32;
+            if cached_y != Some(y) {
+                hdr_plan
+                    .convert_row(
+                        hdr.row(y),
+                        bytemuck::cast_slice_mut(&mut hdr_row),
+                        hdr.width(),
+                    )
+                    .map_err(|e| map_err(e, Some(hdr.format().layout())))?;
+                sdr_plan
+                    .convert_row(
+                        sdr.row(y),
+                        bytemuck::cast_slice_mut(&mut sdr_row),
+                        sdr.width(),
+                    )
+                    .map_err(|e| map_err(e, Some(sdr.format().layout())))?;
+                cached_y = Some(y);
+            }
 
-            let hdr_rgb = get_linear_rgb(hdr, x, y);
-            let sdr_rgb = get_sdr_linear(sdr, x, y);
+            let hdr_rgb = [hdr_row[x][0], hdr_row[x][1], hdr_row[x][2]];
+            let sdr_rgb = [sdr_row[x][0], sdr_row[x][1], sdr_row[x][2]];
 
             // BT.709 luminance
             let l_hdr = 0.2126 * hdr_rgb[0] + 0.7152 * hdr_rgb[1] + 0.0722 * hdr_rgb[2];
@@ -715,18 +759,41 @@ impl AdaptiveTonemapper {
             1
         };
 
-        // Collect per-channel pairs
+        // Collect per-channel pairs using row-level conversion
+        let (hdr_plan, _, _) = linear_reader(hdr.format())?;
+        let (sdr_plan, _, _) = linear_reader(sdr.format())?;
+        let mut hdr_row = try_rgba_f32_row(hdr.width())?;
+        let mut sdr_row = try_rgba_f32_row(sdr.width())?;
+        let mut cached_y: Option<u32> = None;
+
         let mut pairs_r: Vec<(f32, f32)> = Vec::new();
         let mut pairs_g: Vec<(f32, f32)> = Vec::new();
         let mut pairs_b: Vec<(f32, f32)> = Vec::new();
         let mut max_hdr = 0.0f32;
 
         for i in (0..total_pixels).step_by(step.max(1)) {
-            let x = (i % width) as u32;
+            let x = i % width;
             let y = (i / width) as u32;
+            if cached_y != Some(y) {
+                hdr_plan
+                    .convert_row(
+                        hdr.row(y),
+                        bytemuck::cast_slice_mut(&mut hdr_row),
+                        hdr.width(),
+                    )
+                    .map_err(|e| map_err(e, Some(hdr.format().layout())))?;
+                sdr_plan
+                    .convert_row(
+                        sdr.row(y),
+                        bytemuck::cast_slice_mut(&mut sdr_row),
+                        sdr.width(),
+                    )
+                    .map_err(|e| map_err(e, Some(sdr.format().layout())))?;
+                cached_y = Some(y);
+            }
 
-            let hdr_rgb = get_linear_rgb(hdr, x, y);
-            let sdr_rgb = get_sdr_linear(sdr, x, y);
+            let hdr_rgb = [hdr_row[x][0], hdr_row[x][1], hdr_row[x][2]];
+            let sdr_rgb = [sdr_row[x][0], sdr_row[x][1], sdr_row[x][2]];
 
             if hdr_rgb[0] > 0.001 {
                 pairs_r.push((hdr_rgb[0], sdr_rgb[0]));
@@ -1114,108 +1181,47 @@ pub fn tonemap_image_to_srgb8(img: &PixelBuffer, target_gamut: ColorPrimaries) -
 /// [`tonemap_image_to_srgb8`] with cooperative cancellation.
 ///
 /// The `stop` token is checked once per row. Cancellation surfaces as
-/// [`Error::Stopped`].
+/// [`Error::Stopped`]. All pixel unpacking, gamut mapping, BT.2446A tone
+/// mapping, and sRGB encoding execute via `zenpixels-convert`.
 pub fn tonemap_image_to_srgb8_with_stop(
     img: &PixelBuffer,
     target_gamut: ColorPrimaries,
     stop: &impl Stop,
 ) -> Result<Vec<u8>> {
-    use crate::color::gamut::convert_gamut;
-
     let slice = img.as_view();
     crate::types::validate_ultrahdr_slice(&slice)?;
-
-    let img_gamut = crate::types::pixel_primaries(slice.format());
-    let img_transfer = crate::types::pixel_transfer(slice.format());
-    let config = ToneMapConfig::default();
-    let width = slice.width() as usize;
-    let height = slice.height() as usize;
-    let mut output = vec![0u8; width * height * 4];
-
-    for y in 0..height {
-        stop.check().map_err(|r| at!(Error::Stopped(r)))?;
-        for x in 0..width {
-            let linear_rgb = get_linear_rgb(&slice, x as u32, y as u32);
-
-            let gamut_converted = if img_gamut != target_gamut {
-                convert_gamut(linear_rgb, img_gamut, target_gamut)
-            } else {
-                linear_rgb
-            };
-
-            let sdr = tonemap_to_sdr(gamut_converted, img_transfer, &config);
-
-            let srgb = [
-                (srgb_oetf(sdr[0]) * 255.0).round().clamp(0.0, 255.0) as u8,
-                (srgb_oetf(sdr[1]) * 255.0).round().clamp(0.0, 255.0) as u8,
-                (srgb_oetf(sdr[2]) * 255.0).round().clamp(0.0, 255.0) as u8,
-            ];
-
-            let out_idx = (y * width + x) * 4;
-            output[out_idx] = srgb[0];
-            output[out_idx + 1] = srgb[1];
-            output[out_idx + 2] = srgb[2];
-            output[out_idx + 3] = 255;
-        }
+    if target_gamut == ColorPrimaries::Unknown {
+        return Err(at!(Error::InvalidPixelData(
+            "unknown target color primaries".into()
+        )));
     }
-
-    Ok(output)
+    let dst = zenpixels::PixelFormat::new_const(
+        crate::PixelFormat::RGBA8,
+        zenpixels::ColorSpace::rgb(
+            target_gamut,
+            TransferFunction::Srgb,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::Opaque,
+            None,
+        ),
+    );
+    let buf = zenpixels_convert::PixelPlan::convert_with_pulse(
+        &slice,
+        &dst,
+        &zenpixels_convert::ConvertPolicy::display_sdr_bt2408(),
+        zenpixels::PeakSource::Measured,
+        Some(&zenpixels_convert::StopOnly::borrowed(stop)),
+    )
+    .map_err(|e| map_err(e, Some(slice.format().layout())))?;
+    buf.as_view()
+        .to_contiguous_bytes()
+        .map(|b| b.into_owned())
+        .map_err(|e| at!(Error::from(e)))
 }
 
 // ============================================================================
 // Helper Functions
 // ============================================================================
-
-/// Get linear RGB from a pixel slice, honoring its transfer function.
-fn get_linear_rgb(img: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
-    use crate::PixelFormat;
-
-    let spec = img.format();
-    let format = spec.layout();
-    let transfer = crate::types::pixel_transfer(spec);
-    let row = img.row(y);
-    match format {
-        PixelFormat::RGBA8 | PixelFormat::RGB8 => {
-            let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };
-            let idx = (x as usize) * bpp;
-            let r = row[idx] as f32 / 255.0;
-            let g = row[idx + 1] as f32 / 255.0;
-            let b = row[idx + 2] as f32 / 255.0;
-            if transfer == TransferFunction::Srgb {
-                [srgb_eotf(r), srgb_eotf(g), srgb_eotf(b)]
-            } else {
-                [r, g, b]
-            }
-        }
-        PixelFormat::RGBAF32 => {
-            let idx = (x as usize) * 16;
-            let r = f32::from_ne_bytes([row[idx], row[idx + 1], row[idx + 2], row[idx + 3]]);
-            let g = f32::from_ne_bytes([row[idx + 4], row[idx + 5], row[idx + 6], row[idx + 7]]);
-            let b = f32::from_ne_bytes([row[idx + 8], row[idx + 9], row[idx + 10], row[idx + 11]]);
-            [r, g, b]
-        }
-        _ => [0.5, 0.5, 0.5],
-    }
-}
-
-/// Get linear RGB from an SDR pixel slice (assumes sRGB transfer for 8-bit).
-fn get_sdr_linear(sdr: &PixelSlice<'_>, x: u32, y: u32) -> [f32; 3] {
-    use crate::PixelFormat;
-
-    let format = sdr.format().layout();
-    let row = sdr.row(y);
-    match format {
-        PixelFormat::RGBA8 | PixelFormat::RGB8 => {
-            let bpp = if format == PixelFormat::RGBA8 { 4 } else { 3 };
-            let idx = (x as usize) * bpp;
-            let r = row[idx] as f32 / 255.0;
-            let g = row[idx + 1] as f32 / 255.0;
-            let b = row[idx + 2] as f32 / 255.0;
-            [srgb_eotf(r), srgb_eotf(g), srgb_eotf(b)]
-        }
-        _ => get_linear_rgb(sdr, x, y),
-    }
-}
 
 /// Sample gain map at image coordinates (with bilinear interpolation).
 fn sample_gainmap_at(
