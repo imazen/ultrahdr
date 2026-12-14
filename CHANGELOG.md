@@ -47,6 +47,23 @@ All notable changes to the two crates and shared tooling are documented here.
   `compute_gainmap` continues to use the configured grid.
 - `tonemap_image_to_srgb8_with_stop` checks for cancellation between rows.
 - Pixel-plane access supports banded buffers as well as contiguous buffers.
+- Expanded packed pixel input support via `zenpixels-convert`: `RGB10A2`
+  (PQ/HLG/Linear/sRGB), `RGBF32`, 16-bit integer (`RGB16`, `RGBA16`, `BGR*`,
+  `RGBX*`, `U10_LSB`, `U12_LSB`, `P010` interleaved, `RGB565`), 8-bit
+  `BGRA8`/`BGR8`/`RGBX8`/`BGRX8`, grayscale + alpha (`GRAY16`, `GRAYF32`,
+  `GRAYA8`, `GRAYA16`, `GRAYAF32`, and `GRAYF16`/`GRAYAF16` under `f16`),
+  narrow studio signal range, wide-gamut/custom primaries (`AdobeRgb`,
+  `DciP3`, `ColorSpace::RgbCustom`), and substitutable matrix+TRC
+  `ColorSpace::Icc` profiles. Existing full-range `RGBA8`/`RGB8`/`RGBAF32`/
+  `GRAY8` (and `f16`) paths remain untouched and bit-exact.
+- `pixel_buffer_from_planar` and `pixel_buffer_from_planar_with_stop` for
+  multi-plane `PlanarView` inputs (`P010` PQ/HLG, `NV12`, planar YCbCr/RGB,
+  and monochrome), outputting BT.2408-anchored linear `RGBAF32`.
+- Explicit color validation refuses `ColorSpace::Untagged`,
+  `Primaries::Unknown`, `Transfer::Unknown`, unspecified YCbCr matrices, and
+  non-substitutable LUT ICC profiles rather than silently assuming color
+  semantics; `descriptor_for` now sets `ColorSpace::Gray` for `GrayAlpha` and
+  `AlphaMode::Undefined` for `RGBX`/`BGRX` padding layouts.
 
 ### [0.6.0] - 2026-07-24
 
@@ -230,6 +247,8 @@ through this section ships together now, including the f16-gating and
   allocs in the streaming encode path; ~3 MB churn per 4K multi-channel
   encode).
 
+## ultrahdr-rs
+
 ### [0.4.2]
 
 This is the first crates.io release after 0.3.5. Version 0.4.0 was yanked, and
@@ -237,6 +256,9 @@ an existing GitHub release uses the 0.4.1 tag for the July 2026 snapshot.
 
 #### Breaking changes
 
+- License changed for `ultrahdr-rs` from `Apache-2.0` to
+  `AGPL-3.0-only OR LicenseRef-Imazen-Commercial` (`ultrahdr-rs/LICENSE-AGPL3`
+  and `ultrahdr-rs/LICENSE-COMMERCIAL`). `ultrahdr-core` remains `Apache-2.0`.
 - Encode and decode use the zenpixels 0.6 pixel types. Use the checked gain-map
   metadata constructors, and borrow or explicitly clone metadata.
 - Fallible APIs return `whereat::At<Error>`. Use `error()` to inspect the inner
@@ -274,6 +296,15 @@ an existing GitHub release uses the 0.4.1 tag for the July 2026 snapshot.
   JPEG components while regenerating the required gain-map metadata.
 - With `tonemap-bt2446a`, `decode_full_sdr` converts the reconstructed HDR
   rendition to SDR with BT.2446 Method A.
+- `Encoder::set_hdr_planar` and `Encoder::set_sdr_planar` (plus crate-root
+  re-exports `pixel_buffer_from_planar` and `pixel_buffer_from_planar_with_stop`)
+  for `P010` PQ/HLG, `NV12`, and planar YCbCr/RGB/monochrome inputs.
+- `Encoder` now accepts `RGB10A2` PQ/HLG, `RGBF32`, 16-bit, `GRAY*`,
+  `BGRA8`/`RGBX8`, narrow-range, wide-gamut, and non-substitutable ICC
+  (`moxcms`) inputs for both HDR and SDR base encoding, while keeping the
+  existing `RGB8`/`RGBA8` sRGB fast path byte-identical.
+- Bidirectional `libultrahdr` (`ultrahdr_app`) parity tests for `RGBA1010102`
+  PQ/HLG and `P010` PQ/HLG, plus compiling `examples/format_conversions.rs`.
 
 #### Changed
 
@@ -323,8 +354,9 @@ an existing GitHub release uses the 0.4.1 tag for the July 2026 snapshot.
 - Replay committed fuzz regression seeds through the stable test harness.
 - Confirm the no-default core build on freestanding x86-64 and WebAssembly.
   Keep separate native and WASI checks for the default build.
-- Install each crate's Apache-2.0 license in its package and exclude test
-  and benchmark sources from the archives.
+- Install each crate's license files in its package (`Apache-2.0` for
+  `ultrahdr-core`; `AGPL-3.0-only` and `LicenseRef-Imazen-Commercial` for
+  `ultrahdr-rs`) and exclude test and benchmark sources from the archives.
 
 ### 2026-06 — Publish prep
 
