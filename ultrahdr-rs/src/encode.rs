@@ -19,7 +19,7 @@ use zenpixels::{
     AlphaMode, Color, ColorSpace, DiffuseWhite, HlgMode, HlgRendering, PeakSource, PlanarView,
     SignalRange,
 };
-use zenpixels_convert::{AlphaPolicy, ConvertError, ConvertPolicy, MoxCms, PixelPlan, StopOnly};
+use zenpixels_convert::{AlphaPolicy, ConvertError, ConvertPolicy, Lcms, PixelPlan, StopOnly};
 
 use crate::jpeg::get_icc_profile_for_gamut;
 
@@ -415,7 +415,7 @@ impl Encoder {
             return encode_ultrahdr(&base_jpeg, gainmap_jpeg, metadata, gamut);
         }
 
-        // Validate inputs (and resolve arbitrary LUT ICC profiles via moxcms)
+        // Validate inputs (and resolve non-substitutable ICC profiles via lcms)
         let hdr_raw = self
             .hdr_image
             .as_ref()
@@ -633,13 +633,6 @@ fn normalize_cms_icc_if_needed(buf: &PixelBuffer, stop: &impl Stop) -> Result<Op
 
     let target_alpha = match buf.format().color().alpha() {
         AlphaMode::Straight => AlphaMode::Straight,
-        AlphaMode::Opaque | AlphaMode::None | AlphaMode::Undefined => {
-            if buf.format().layout().order().has_alpha_slot() {
-                AlphaMode::Opaque
-            } else {
-                AlphaMode::None
-            }
-        }
         AlphaMode::Premultiplied => {
             return Err(at!(Error::InvalidPixelData(
                 "premultiplied alpha ICC input is not supported; unpremultiply before encoding"
@@ -648,62 +641,20 @@ fn normalize_cms_icc_if_needed(buf: &PixelBuffer, stop: &impl Stop) -> Result<Op
         }
         _ => AlphaMode::Opaque,
     };
-    let has_alpha = target_alpha != AlphaMode::None;
-    let dst_primaries = base_primaries(buf);
-    let (dst_layout, dst_transfer) = match buf.format().layout().sample() {
-        zenpixels::SampleType::U8 => (
-            if has_alpha {
-                PixelFormat::RGBA8
-            } else {
-                PixelFormat::RGB8
-            },
-            if dst_primaries == ColorPrimaries::Bt2020 {
-                TransferFunction::Bt709
-            } else {
-                TransferFunction::Srgb
-            },
-        ),
-        zenpixels::SampleType::U16 => (
-            if has_alpha {
-                PixelFormat::RGBA16
-            } else {
-                PixelFormat::RGB16
-            },
-            if dst_primaries == ColorPrimaries::Bt2020 {
-                TransferFunction::Bt709
-            } else {
-                TransferFunction::Srgb
-            },
-        ),
-        zenpixels::SampleType::F32 => (
-            if has_alpha {
-                PixelFormat::RGBAF32
-            } else {
-                PixelFormat::RGBF32
-            },
-            TransferFunction::Linear,
-        ),
-        _ => {
-            return Err(at!(Error::InvalidPixelData(
-                "CMS ICC conversion requires U8, U16, or F32 input; convert explicitly via zenpixels-convert first"
-                    .into(),
-            )));
-        }
-    };
     let dst_spec = zenpixels::PixelFormat::new_const(
-        dst_layout,
+        PixelFormat::RGBAF32,
         ColorSpace::rgb(
-            dst_primaries,
-            dst_transfer,
+            base_primaries(buf),
+            TransferFunction::Linear,
             SignalRange::Full,
             target_alpha,
-            (dst_transfer == TransferFunction::Linear).then_some(DiffuseWhite::BT2408),
+            Some(DiffuseWhite::BT2408),
         ),
     );
     let policy = ConvertPolicy::working_linear()
         .with_diffuse_white(DiffuseWhite::BT2408)
         .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT)
-        .with_cms(Arc::new(MoxCms));
+        .with_cms(Arc::new(Lcms));
     let pulse = StopOnly::borrowed(stop);
     let converted = PixelPlan::convert_with_pulse(
         &buf.as_view(),
@@ -731,7 +682,7 @@ fn convert_sdr_to_rgb8(
         .with_diffuse_white(DiffuseWhite::BT2408)
         .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT);
     if matches!(sdr.format().color(), ColorSpace::Icc { .. }) {
-        policy = policy.with_cms(Arc::new(MoxCms));
+        policy = policy.with_cms(Arc::new(Lcms));
     }
     let dst_spec = zenpixels::PixelFormat::new_const(
         PixelFormat::RGB8,

@@ -15,7 +15,7 @@ use zenpixels::{
     Primaries, RenderingIntent, SampleType, SignalRange, Transfer,
 };
 use zenpixels_convert::{
-    AlphaPolicy, CaptureScratch, ConvertPolicy, MoxCms, PixelPlan, PlanarCapturePlan,
+    AlphaPolicy, CaptureScratch, ConvertPolicy, Lcms, PixelPlan, PlanarCapturePlan,
     PlanarCaptureSpec,
 };
 
@@ -113,11 +113,9 @@ fn main() -> Result<()> {
         .expect("capture LinearFloat -> P010 PQ");
 
     // 4. Convert an arbitrary ICC-profiled buffer explicitly before passing to
-    //    ultrahdr-core (using MoxCms here; zenpixels-convert also provides
-    //    `Lcms` behind its `cms-lcms` feature for AbsoluteColorimetric / ICC v4
-    //    float MPE profiles).
-    let icc_bytes: Arc<[u8]> =
-        Arc::from(moxcms::ColorProfile::new_pro_photo_rgb().encode().unwrap());
+    //    ultrahdr-core using zenpixels-convert's `Lcms` backend (`cms-lcms`,
+    //    supports U8/U16/F16/F32, AbsoluteColorimetric, and ICC v4 float MPE).
+    let icc_bytes: Arc<[u8]> = Arc::from(zenpixels_convert::icc_profiles::DISPLAY_P3_V2);
     let icc_src = PixelBuffer::from_bytes(
         vec![200u8; (w * h * 3) as usize],
         w,
@@ -128,26 +126,26 @@ fn main() -> Result<()> {
                 icc_bytes,
                 3,
                 AlphaMode::None,
-                RenderingIntent::RelativeColorimetric,
+                RenderingIntent::AbsoluteColorimetric,
             ),
         )
         .unwrap(),
     )
     .unwrap();
-    let cms_policy = ConvertPolicy::working_linear().with_cms(Arc::new(MoxCms));
-    let bt2020_rgb8 = ZenFormat::new(
-        PixelFormat::RGB8,
+    let cms_policy = ConvertPolicy::working_linear().with_cms(Arc::new(Lcms));
+    let linear_bt2020 = ZenFormat::new(
+        PixelFormat::RGBAF32,
         ColorSpace::rgb(
             Primaries::Bt2020,
-            Transfer::Bt709,
+            Transfer::Linear,
             SignalRange::Full,
-            AlphaMode::None,
-            None,
+            AlphaMode::Opaque,
+            Some(DiffuseWhite::BT2408),
         ),
     )
     .unwrap();
-    let _core_ready = PixelPlan::convert(&icc_src.as_view(), &bt2020_rgb8, &cms_policy)
-        .expect("CMS ICC -> BT.2020 RGB8");
+    let _core_ready = PixelPlan::convert(&icc_src.as_view(), &linear_bt2020, &cms_policy)
+        .expect("Lcms ICC -> linear BT.2020");
 
     // 5. Zero-reencode metadata rewrite / privacy filtering (preserves primary
     //    and gain-map DCT scan bytes untouched).

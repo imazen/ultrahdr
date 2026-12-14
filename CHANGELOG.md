@@ -301,8 +301,9 @@ an existing GitHub release uses the 0.4.1 tag for the July 2026 snapshot.
   for `P010` PQ/HLG, `NV12`, and planar YCbCr/RGB/monochrome inputs.
 - `Encoder` now accepts `RGB10A2` PQ/HLG, `RGBF32`, 16-bit, `GRAY*`,
   `BGRA8`/`RGBX8`, narrow-range, wide-gamut, and non-substitutable ICC
-  (`moxcms`) inputs for both HDR and SDR base encoding, while keeping the
-  existing `RGB8`/`RGBA8` sRGB fast path byte-identical.
+  (`zenpixels-convert` `lcms` backend) inputs for both HDR and SDR base
+  encoding, while keeping the existing `RGB8`/`RGBA8` sRGB fast path
+  byte-identical.
 - Bidirectional `libultrahdr` (`ultrahdr_app`) parity tests for `RGBA1010102`
   PQ/HLG and `P010` PQ/HLG, plus compiling `examples/format_conversions.rs`.
 

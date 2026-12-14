@@ -178,6 +178,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lcms"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2252c0bcb7c3cee058bc64a6f795920a5fa922acbb69d15edb309eabe45622d"
+dependencies = [
+ "archmage",
+ "bytemuck",
+ "how-far",
+ "libm",
+ "magetypes",
+ "whereat",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -546,6 +560,7 @@ dependencies = [
  "enough",
  "garb",
  "how-far",
+ "lcms",
  "libm",
  "linear-srgb",
  "lz4_flex",

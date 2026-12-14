@@ -547,7 +547,7 @@ fn map_convert_error(
         ConvertError::Cancelled(reason) => at!(Error::Stopped(*reason)),
         ConvertError::AllocationFailed => at!(Error::AllocationFailed(0)),
         ConvertError::CmsRequired => at!(Error::InvalidPixelData(
-            "ICC profile requires a CMS backend (not natively substitutable); convert to an explicit RGB/Gray PixelFormat with zenpixels-convert (MoxCms or Lcms) first"
+            "ICC profile requires a CMS backend (not natively substitutable); convert to an explicit RGB/Gray PixelFormat with zenpixels-convert (Lcms via cms-lcms) first"
                 .into(),
         )),
         ConvertError::UnsupportedRoute => match layout_hint {

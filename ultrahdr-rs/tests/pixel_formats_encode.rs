@@ -1,5 +1,5 @@
 //! End-to-end encode/decode tests for newly unblocked pixel formats, planar
-//! `P010` / `NV12` inputs, non-RGBA8 SDR bases, `MoxCms` ICC conversion,
+//! `P010` / `NV12` inputs, non-RGBA8 SDR bases, `Lcms` ICC conversion,
 //! `HdrOutputFormat::LinearFloat` downstream format conversion, and
 //! zero-reencode metadata rewrite.
 
@@ -413,31 +413,27 @@ fn encode_accepts_diverse_sdr_formats_and_planar_nv12() {
 }
 
 #[test]
-fn encode_handles_non_substitutable_icc_via_moxcms_and_refuses_untagged() {
+fn encode_handles_non_substitutable_icc_via_lcms_and_refuses_untagged() {
     let (w, h) = (32u32, 32u32);
 
-    // Build a valid ProPhoto RGB ICC profile (D50 white point, not natively
-    // substituted by ultrahdr-core's zero-CMS table -> exercises ultrahdr-rs's
-    // MoxCms fallback path).
-    let prophoto_icc: Arc<[u8]> = Arc::from(
-        moxcms::ColorProfile::new_pro_photo_rgb()
-            .encode()
-            .expect("encode ProPhoto ICC"),
-    );
-    let icc_spec = ZenFormat::new(
+    // 1. Display P3 ICC with AbsoluteColorimetric intent — refused by
+    //    ultrahdr-core's zero-CMS substitution (and unsupported by moxcms),
+    //    exercising ultrahdr-rs's zenpixels-convert `Lcms` backend directly.
+    let p3_icc: Arc<[u8]> = Arc::from(zenpixels_convert::icc_profiles::DISPLAY_P3_V2);
+    let icc_abs_spec = ZenFormat::new(
         PixelFormat::RGB8,
         ColorSpace::icc(
-            prophoto_icc,
+            p3_icc,
             3,
             AlphaMode::None,
-            RenderingIntent::RelativeColorimetric,
+            RenderingIntent::AbsoluteColorimetric,
         ),
     )
     .unwrap();
-    let sdr_icc =
-        PixelBuffer::from_bytes(vec![255u8; (w * h * 3) as usize], w, h, icc_spec).unwrap();
-    // Confirm ultrahdr-core refuses it (no CMS) while ultrahdr-rs Encoder converts via MoxCms!
-    assert!(ultrahdr_core::validate_ultrahdr_image(&sdr_icc).is_err());
+    let sdr_icc_abs =
+        PixelBuffer::from_bytes(vec![255u8; (w * h * 3) as usize], w, h, icc_abs_spec).unwrap();
+    // Confirm ultrahdr-core refuses it (no CMS) while ultrahdr-rs Encoder converts via Lcms!
+    assert!(ultrahdr_core::validate_ultrahdr_image(&sdr_icc_abs).is_err());
 
     let mut hdr_bytes = Vec::with_capacity((w * h * 16) as usize);
     for _ in 0..(w * h) {
@@ -445,23 +441,60 @@ fn encode_handles_non_substitutable_icc_via_moxcms_and_refuses_untagged() {
             hdr_bytes.extend_from_slice(&v.to_ne_bytes());
         }
     }
-    let hdr = pixel_buffer_from_vec(
-        hdr_bytes,
-        w,
-        h,
-        PixelFormat::RGBAF32,
-        ColorPrimaries::Bt709,
-        TransferFunction::Linear,
-    )
-    .unwrap();
+    let make_hdr = || {
+        pixel_buffer_from_vec(
+            hdr_bytes.clone(),
+            w,
+            h,
+            PixelFormat::RGBAF32,
+            ColorPrimaries::Bt709,
+            TransferFunction::Linear,
+        )
+        .unwrap()
+    };
 
     let mut enc = Encoder::new();
-    enc.set_hdr_image(hdr).set_sdr_image(sdr_icc);
+    enc.set_hdr_image(make_hdr()).set_sdr_image(sdr_icc_abs);
     let jpg = enc
         .encode()
-        .expect("Encoder handles CMS-only ICC via MoxCms");
+        .expect("Encoder handles AbsoluteColorimetric ICC via Lcms");
     let out = decode_full_boost(&jpg);
     assert!((sample_f32(&out, 16, 16)[0] - 3.0).abs() < 0.35);
+
+    // 2. Non-D65 ICC profile (BT.470M Illuminant C via SynthesizedIcc) with
+    //    RelativeColorimetric intent — also exercises Lcms cross-sample-type
+    //    U16 -> RGBAF32 linear conversion.
+    let bt470m_icc =
+        match zenpixels_convert::icc_profiles::SynthesizedIcc::for_cicp(Cicp::new(4, 4, 0, true)) {
+            zenpixels_convert::icc_profiles::SynthesizedIcc::Profile(bytes) => {
+                Arc::<[u8]>::from(bytes.as_ref())
+            }
+            other => panic!("expected synthesized BT.470M ICC profile, got {other:?}"),
+        };
+    let icc_u16_spec = ZenFormat::new(
+        PixelFormat::RGB16,
+        ColorSpace::icc(
+            bt470m_icc,
+            3,
+            AlphaMode::None,
+            RenderingIntent::RelativeColorimetric,
+        ),
+    )
+    .unwrap();
+    let sdr_u16_icc = PixelBuffer::from_bytes(
+        (0..(w * h * 3))
+            .flat_map(|_| 65535u16.to_ne_bytes())
+            .collect(),
+        w,
+        h,
+        icc_u16_spec,
+    )
+    .unwrap();
+    let mut enc2 = Encoder::new();
+    enc2.set_hdr_image(make_hdr()).set_sdr_image(sdr_u16_icc);
+    let jpg2 = enc2.encode().expect("Encoder handles U16 ICC via Lcms");
+    let out2 = decode_full_boost(&jpg2);
+    assert!((sample_f32(&out2, 16, 16)[0] - 3.0).abs() < 0.35);
 
     // Untagged input is refused even in ultrahdr-rs
     let untagged_spec = ZenFormat::new(

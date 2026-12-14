@@ -288,7 +288,7 @@ Pixel inputs (gain map math kernels in `ultrahdr-core` and `Encoder` in `ultrahd
 - **Packed RGB & Gray inputs (HDR & SDR)**: `Rgba8`, `Rgb8`, `Bgra8`, `Bgr8`, `Rgbx8`, `Bgrx8`, `Rgba16`, `Rgb16`, `Bgra16`, `Bgr16`, `Rgbx16`, `Bgrx16` (including `U10_LSB`, `U12_LSB`, `P010` interleaved, and `Rgb565`), `Rgb10A2` (10:10:10:2 packed PQ/HLG/Linear/sRGB), `RgbaF32`, `RgbF32`, `Gray8`, `Gray16`, `GrayF32`, `GrayA8`, `GrayA16`, and `GrayAF32`, across both `SignalRange::Full` and `SignalRange::Narrow`. Declared primaries, transfer functions, signal range, and alpha mode are honored via `zenpixels-convert`; existing `Rgba8`/`Rgb8`/`RgbaF32`/`Gray8` (and `f16`) full-range inputs run on the untouched bit-exact fast paths.
 - **Half-precision (`f16`) inputs**: `RgbaF16`, `RgbF16`, `GrayF16`, and `GrayAF16` when the default-off `f16` feature is enabled. Without `f16`, those layouts are rejected with `Error::UnsupportedFormat` (never silently decoded); callers without `f16` can convert first using `zenpixels-convert`.
 - **Multi-plane inputs (`PlanarView`)**: 10-bit semi-planar `P010` (`PQ` / `HLG`, narrow or full range), `NV12`, YCbCr 4:2:0/4:2:2/4:4:4, planar RGB, and monochrome via `pixel_buffer_from_planar` / `pixel_buffer_from_planar_with_stop` (and `Encoder::set_hdr_planar` / `Encoder::set_sdr_planar` in `ultrahdr-rs`).
-- **Wide-gamut & ICC inputs**: Wide-gamut/custom primaries (`AdobeRgb`, `DciP3`, `ColorSpace::RgbCustom`) and recognized matrix+TRC `ColorSpace::Icc` profiles work directly in `ultrahdr-core` with no CMS dependency. `ultrahdr-rs::Encoder` also converts non-substitutable `u8`/`u16`/`f32` ICC profiles via `moxcms` (`RelativeColorimetric`, `Perceptual`, `Saturation`). For arbitrary LUT/CLUT ICC profiles in `ultrahdr-core` — or `AbsoluteColorimetric` / ICC v4 float MPE profiles — convert explicitly with `zenpixels-convert` (`MoxCms` or `Lcms` via `cms-lcms`) before passing in.
+- **Wide-gamut & ICC inputs**: Wide-gamut/custom primaries (`AdobeRgb`, `DciP3`, `ColorSpace::RgbCustom`) and recognized matrix+TRC `ColorSpace::Icc` profiles work directly in `ultrahdr-core` with no CMS dependency. `ultrahdr-rs::Encoder` also converts arbitrary non-substitutable ICC profiles (`u8`/`u16`/`f16`/`f32`, including `AbsoluteColorimetric` and ICC v4 float MPE) via `zenpixels-convert`'s pure-Rust `lcms` backend (`cms-lcms`). For arbitrary LUT/CLUT ICC profiles in `ultrahdr-core`, convert explicitly with `zenpixels-convert` (`Lcms` via `cms-lcms`) before passing in.
 - **Color honesty**: `ColorSpace::Untagged`, `Primaries::Unknown`, `Transfer::Unknown`, unspecified YCbCr matrices, and `CMYK` are always refused rather than silently relabeled. `apply_gainmap` also requires straight or opaque alpha (premultiplied alpha is rejected).
 
 Output formats from `apply_gainmap` (`HdrOutputFormat`):
@@ -382,9 +382,10 @@ Bit-exact `applyGain` and `applyGainCore` parity against libultrahdr and libavif
 
 Both crates use zenpixels for pixel and gain-map types, zencodec and zenmeta
 for shared metadata, and zenpixels-convert for HDR conversion.
-`ultrahdr-rs` uses zenjpeg for JPEG coding and moxcms to write built-in SDR ICC
-profiles. Zenjpeg also enables the converter’s moxcms backend for ICC color
-transforms. The converter uses once_cell's no-std support for shared caches.
+`ultrahdr-rs` uses zenjpeg for JPEG coding, `zenpixels-convert`'s pure-Rust
+`lcms` backend for ICC input color transforms, and moxcms to write built-in
+SDR ICC profiles (zenjpeg also enables `zenpixels-convert`'s moxcms feature).
+The converter uses once_cell's no-std support for shared caches.
 The direct external dependencies also include the pixel-buffer helpers
 bytemuck, imgref and rgb, num-traits for no-std math, thiserror for typed error
 derives, and optional half for f16 conversion.
