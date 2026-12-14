@@ -194,6 +194,13 @@ pub fn apply_gainmap_slice(
         )));
     }
 
+    let sdr_owned = if crate::convert::is_native_apply_fast_path(sdr.format()) {
+        None
+    } else {
+        Some(crate::convert::normalize_to_linear_rgba_f32(&sdr, &stop)?)
+    };
+    let sdr = sdr_owned.as_ref().map_or(sdr, PixelBuffer::as_view);
+
     let width = sdr.width();
     let height = sdr.height();
     let sdr_primaries = crate::types::pixel_primaries(sdr.format());

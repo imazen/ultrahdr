@@ -437,6 +437,7 @@ dependencies = [
  "zenjpeg",
  "zenmeta",
  "zenpixels",
+ "zenpixels-convert",
 ]
 
 [[package]]

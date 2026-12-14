@@ -427,6 +427,25 @@ impl AdaptiveTonemapper {
             }));
         }
 
+        let hdr_owned = if crate::convert::is_native_tonemap_fast_path(hdr_slice.format()) {
+            None
+        } else {
+            Some(crate::convert::normalize_to_linear_rgba_f32(
+                &hdr_slice,
+                &Unstoppable,
+            )?)
+        };
+        let sdr_owned = if crate::convert::is_native_tonemap_fast_path(sdr_slice.format()) {
+            None
+        } else {
+            Some(crate::convert::normalize_to_linear_rgba_f32(
+                &sdr_slice,
+                &Unstoppable,
+            )?)
+        };
+        let hdr_slice = hdr_owned.as_ref().map_or(hdr_slice, PixelBuffer::as_view);
+        let sdr_slice = sdr_owned.as_ref().map_or(sdr_slice, PixelBuffer::as_view);
+
         match config.mode {
             FitMode::Luminance => Self::fit_luminance(&hdr_slice, &sdr_slice, config),
             FitMode::PerChannel => Self::fit_per_channel(&hdr_slice, &sdr_slice, config),
@@ -456,6 +475,15 @@ impl AdaptiveTonemapper {
     pub fn apply(&self, hdr: &PixelBuffer) -> Result<PixelBuffer> {
         let hdr_slice = hdr.as_view();
         crate::types::validate_ultrahdr_slice(&hdr_slice)?;
+        let hdr_owned = if crate::convert::is_native_tonemap_fast_path(hdr_slice.format()) {
+            None
+        } else {
+            Some(crate::convert::normalize_to_linear_rgba_f32(
+                &hdr_slice,
+                &Unstoppable,
+            )?)
+        };
+        let hdr_slice = hdr_owned.as_ref().map_or(hdr_slice, PixelBuffer::as_view);
 
         let width = hdr_slice.width();
         let height = hdr_slice.height();
@@ -503,6 +531,15 @@ impl AdaptiveTonemapper {
         crate::types::validate_ultrahdr_slice(&hdr_slice)?;
         gainmap.validate()?;
         crate::types::validate_gainmap_magnitude(metadata)?;
+        let hdr_owned = if crate::convert::is_native_tonemap_fast_path(hdr_slice.format()) {
+            None
+        } else {
+            Some(crate::convert::normalize_to_linear_rgba_f32(
+                &hdr_slice,
+                &Unstoppable,
+            )?)
+        };
+        let hdr_slice = hdr_owned.as_ref().map_or(hdr_slice, PixelBuffer::as_view);
         let width = hdr_slice.width();
         let height = hdr_slice.height();
 
@@ -1124,6 +1161,14 @@ pub fn tonemap_image_to_srgb8_with_stop(
 
     let slice = img.as_view();
     crate::types::validate_ultrahdr_slice(&slice)?;
+    if target_gamut == ColorPrimaries::Unknown {
+        return Err(at!(Error::InvalidPixelData(
+            "unknown target color primaries for tonemap".into(),
+        )));
+    }
+    if !crate::convert::is_native_tonemap_fast_path(slice.format()) {
+        return crate::convert::tonemap_to_srgb8_via_convert(&slice, target_gamut, stop);
+    }
 
     let img_gamut = crate::types::pixel_primaries(slice.format());
     let img_transfer = crate::types::pixel_transfer(slice.format());

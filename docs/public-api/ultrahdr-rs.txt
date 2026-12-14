@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: ultrahdr-rs.txt 165 lines (supported surface) | ultrahdr-rs.features.txt 23 added (features: f16,ffi-tests,simd,tonemap-bt2446a,zencodec) | ultrahdr-rs.internal.txt 5 lines (5 hidden + 0 excluded-feature)
+# files: ultrahdr-rs.txt 169 lines (supported surface) | ultrahdr-rs.features.txt 23 added (features: f16,ffi-tests,simd,tonemap-bt2446a,zencodec) | ultrahdr-rs.internal.txt 5 lines (5 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -14,21 +14,21 @@
 #   pub types (struct/enum/trait/alias)        11
 #   pub consts/statics                          2
 #   free functions                             21
-#   inherent methods                           48
+#   inherent methods                           50
 #   struct fields                              20
 #   enum variants                              24
-#   re-exports                                 32
+#   re-exports                                 34
 #   trait roster entries (type × trait)        25
 #   auto-trait-complete types                   8
 #   auto-trait exceptions                       1
 #
 # per-module pub lines:
-#   (root)                           81
+#   (root)                           85
 #   container                        14
 #   jpeg                             52
 #   target_quality                   17
 
-## items (155 lines)
+## items (159 lines)
 
 pub mod ultrahdr_rs
 pub use ColorPrimaries
@@ -60,6 +60,8 @@ pub use gainmap
 pub use limits
 pub use luminance
 pub use new_pixel_buffer
+pub use pixel_buffer_from_planar
+pub use pixel_buffer_from_planar_with_stop
 pub use pixel_buffer_from_vec
 pub mod container
 pub use container::MpImageType
@@ -171,9 +173,11 @@ pub fn Encoder::set_existing_gainmap_jpeg(&mut self, alloc::vec::Vec<u8>, ultrah
 pub fn Encoder::set_gainmap_jpeg(&mut self, alloc::vec::Vec<u8>, ultrahdr_core::types::GainMapMetadata) -> &mut Self
 pub fn Encoder::set_gainmap_scale(&mut self, u8) -> &mut Self
 pub fn Encoder::set_hdr_image(&mut self, zenpixels::pixel::buf::PixelBuf) -> &mut Self
+pub fn Encoder::set_hdr_planar(&mut self, &zenpixels::planar::PlanarView<'_>) -> ultrahdr_core::types::Result<&mut Self>
 pub fn Encoder::set_min_content_boost(&mut self, f32) -> &mut Self
 pub fn Encoder::set_quality(&mut self, u8, u8) -> &mut Self
 pub fn Encoder::set_sdr_image(&mut self, zenpixels::pixel::buf::PixelBuf) -> &mut Self
+pub fn Encoder::set_sdr_planar(&mut self, &zenpixels::planar::PlanarView<'_>) -> ultrahdr_core::types::Result<&mut Self>
 pub fn Encoder::set_target_display_peak(&mut self, f32) -> &mut Self
 pub fn Encoder::set_use_iso_metadata(&mut self, bool) -> &mut Self
 pub struct ResourceLimits

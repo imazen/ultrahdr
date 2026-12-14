@@ -136,10 +136,28 @@ pub fn compute_gainmap_content_fit(
     config: &GainMapConfig,
     stop: impl Stop,
 ) -> Result<(GainMap, GainMapMetadata)> {
+    crate::types::validate_ultrahdr_slice(&hdr)?;
+    crate::types::validate_ultrahdr_slice(&sdr)?;
+    // Normalize non-fast-path inputs once rather than repeating conversion
+    // across the measurement pass and the quantization pass.
+    let hdr_owned = if crate::convert::is_native_compute_fast_path(hdr.format()) {
+        None
+    } else {
+        Some(crate::convert::normalize_to_linear_rgba_f32(&hdr, &stop)?)
+    };
+    let sdr_owned = if crate::convert::is_native_compute_fast_path(sdr.format()) {
+        None
+    } else {
+        Some(crate::convert::normalize_to_linear_rgba_f32(&sdr, &stop)?)
+    };
+    let hdr_eff = hdr_owned.as_ref().map_or(hdr, PixelBuffer::as_view);
+    let sdr_eff = sdr_owned.as_ref().map_or(sdr, PixelBuffer::as_view);
+
     let (_, _, observed_min, observed_max) =
-        compute_gainmap_slice_observed(hdr.clone(), sdr.clone(), config, &stop)?;
+        compute_gainmap_slice_observed(hdr_eff.clone(), sdr_eff.clone(), config, &stop)?;
     let narrowed = content_fit_config(config, observed_min, observed_max);
-    compute_gainmap_slice_observed(hdr, sdr, &narrowed, &stop).map(|(gm, meta, _, _)| (gm, meta))
+    compute_gainmap_slice_observed(hdr_eff, sdr_eff, &narrowed, &stop)
+        .map(|(gm, meta, _, _)| (gm, meta))
 }
 
 /// Minimum log2 span of a content-fitted grid (1/16 stop). Uniform content
@@ -215,6 +233,19 @@ fn compute_gainmap_slice_observed(
             sdr_h,
         }));
     }
+
+    let hdr_owned = if crate::convert::is_native_compute_fast_path(hdr.format()) {
+        None
+    } else {
+        Some(crate::convert::normalize_to_linear_rgba_f32(&hdr, stop)?)
+    };
+    let sdr_owned = if crate::convert::is_native_compute_fast_path(sdr.format()) {
+        None
+    } else {
+        Some(crate::convert::normalize_to_linear_rgba_f32(&sdr, stop)?)
+    };
+    let hdr = hdr_owned.as_ref().map_or(hdr, PixelBuffer::as_view);
+    let sdr = sdr_owned.as_ref().map_or(sdr, PixelBuffer::as_view);
 
     let scale = config.scale_factor.max(1) as u32;
     let gm_width = hdr_w.div_ceil(scale);

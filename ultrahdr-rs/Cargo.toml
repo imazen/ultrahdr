@@ -140,3 +140,8 @@ workspace = true
 [dependencies.zenpixels]
 workspace = true
 
+[dependencies.zenpixels-convert]
+version = ">=0.6.1, <0.7.0"
+default-features = false
+features = ["cms-moxcms"]
+

@@ -7,8 +7,9 @@
 //!
 //! JPEG-container metadata (MPF, XMP, ISO 21496-1 APP2 envelope) previously
 //! lived here in `ultrahdr_core::metadata`; it has moved to
-//! `zenjpeg::container` (JPEG-specific parsing) and `zencodec::gainmap`
-//! (codec-agnostic payload). See issue #8.
+//! `zenjpeg::container` (JPEG-specific framing/MPF) and `zenmeta`
+//! (codec-agnostic ISO 21496-1 binary and `hdrgm` XMP payloads), with
+//! codec-agnostic interchange types in `zencodec::gainmap`. See issue #8.
 //!
 //! This crate has **no JPEG codec dependency**. For full Ultra HDR encode/decode,
 //! use the `ultrahdr-rs` crate which provides codec integration.
@@ -54,8 +55,8 @@
 //! let config = GainMapConfig::default();
 //! let (gainmap, metadata) = compute_gainmap(&hdr, &sdr, &config, Unstoppable)?;
 //!
-//! // For XMP / ISO 21496-1 APP2 serialization, use `zenjpeg::container::xmp`
-//! // and `zencodec::gainmap`.
+//! // For XMP / ISO 21496-1 APP2 serialization, use `zenmeta::xmp::gainmap`
+//! // and `zenmeta::gainmap` (or `zenjpeg::container` for JPEG framing).
 //!
 //! // Reconstruct HDR at 4× boost.
 //! let _hdr_out = apply_gainmap(
@@ -80,6 +81,7 @@ extern crate std;
 whereat::define_at_crate_info!();
 
 pub mod color;
+mod convert;
 pub mod gainmap;
 pub mod metadata;
 mod types;
@@ -88,7 +90,8 @@ mod types;
 pub use types::{
     ColorPrimaries, Error, GainMap, GainMapEncodingFormat, PixelBuffer, PixelFormat, PixelSlice,
     PixelSliceMut, Result, TransferFunction, clone_pixel_buffer, descriptor_for, luminance,
-    new_pixel_buffer, pixel_buffer_from_vec, require_supported_format, validate_gainmap_magnitude,
+    new_pixel_buffer, pixel_buffer_from_planar, pixel_buffer_from_planar_with_stop,
+    pixel_buffer_from_vec, require_supported_format, validate_gainmap_magnitude,
     validate_gainmap_metadata, validate_ultrahdr_dimensions, validate_ultrahdr_image,
     validate_ultrahdr_slice,
 };
