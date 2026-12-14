@@ -16,10 +16,11 @@ use ultrahdr_core::{
 
 use whereat::at;
 use zenpixels::{
-    AlphaMode, Color, ColorSpace, DiffuseWhite, HlgMode, HlgRendering, PeakSource, PlanarView,
-    SignalRange,
+    AlphaMode, Color, ColorSpace, DiffuseWhite, HlgRendering, PeakSource, PlanarView, SignalRange,
 };
-use zenpixels_convert::{AlphaPolicy, ConvertError, ConvertPolicy, Lcms, PixelPlan, StopOnly};
+use zenpixels_convert::{
+    AlphaPolicy, ConvertError, ConvertPolicy, Lcms, PixelPlan, RowPlan, StopOnly,
+};
 
 use crate::jpeg::get_icc_profile_for_gamut;
 
@@ -543,7 +544,7 @@ impl Encoder {
         }
     }
 
-    /// Encode base SDR image to JPEG.
+    /// Encode base SDR image to JPEG via `zenpixels-convert` + `zenjpeg`.
     fn encode_base_jpeg(&self, sdr: &PixelBuffer, stop: impl Stop) -> Result<Vec<u8>> {
         use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
 
@@ -553,44 +554,27 @@ impl Encoder {
             .encode_from_bytes(sdr.width(), sdr.height(), PixelLayout::Rgb8Srgb)
             .map_err(map_jpeg_encode_error)?;
         let pixels = sdr.as_view();
-        if is_native_sdr_jpeg_fast_path(pixels.format()) {
-            match pixels.format().layout() {
-                PixelFormat::RGB8 => {
-                    for band in pixels.bands() {
-                        enc.push(
-                            band.as_bytes(),
-                            band.height() as usize,
-                            band.stride_bytes(),
-                            &stop,
-                        )
-                        .map_err(map_jpeg_encode_error)?;
-                    }
-                }
-                PixelFormat::RGBA8 => {
-                    let row_bytes = sdr.width() as usize * 3;
-                    let mut rgb = Vec::new();
-                    rgb.try_reserve_exact(row_bytes)
-                        .map_err(|_| at!(Error::AllocationFailed(row_bytes)))?;
-                    rgb.resize(row_bytes, 0);
-                    for y in 0..pixels.height() {
-                        for (dst, src) in rgb
-                            .as_chunks_mut::<3>()
-                            .0
-                            .iter_mut()
-                            .zip(pixels.row(y).as_chunks::<4>().0)
-                        {
-                            *dst = [src[0], src[1], src[2]];
-                        }
-                        enc.push_packed(&rgb, &stop)
-                            .map_err(map_jpeg_encode_error)?;
-                    }
-                }
-                _ => unreachable!("fast path guarantees RGB8 or RGBA8"),
-            }
+        let dst_spec = ultrahdr_core::descriptor_for(
+            PixelFormat::RGB8,
+            base_primaries(sdr),
+            TransferFunction::Srgb,
+        );
+        let alpha = if pixels.format().color().alpha() == AlphaMode::Premultiplied {
+            AlphaPolicy::CompositeOnto(Color::BLACK)
         } else {
-            let rgb8 = convert_sdr_to_rgb8(sdr, base_primaries(sdr), &stop)?;
-            let rgb8_view = rgb8.as_view();
-            for band in rgb8_view.bands() {
+            AlphaPolicy::DiscardUnchecked
+        };
+        let mut policy = ConvertPolicy::codec_fit()
+            .with_alpha(alpha)
+            .with_diffuse_white(DiffuseWhite::BT2408)
+            .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT);
+        if matches!(pixels.format().color(), ColorSpace::Icc { .. }) {
+            policy = policy.with_cms(Arc::new(Lcms));
+        }
+        let plan =
+            RowPlan::build(pixels.format(), &dst_spec, &policy, None).map_err(map_convert_error)?;
+        if plan.is_identity() {
+            for band in pixels.bands() {
                 enc.push(
                     band.as_bytes(),
                     band.height() as usize,
@@ -599,24 +583,25 @@ impl Encoder {
                 )
                 .map_err(map_jpeg_encode_error)?;
             }
+        } else {
+            let row_bytes = (sdr.width() as usize)
+                .checked_mul(3)
+                .ok_or_else(|| at!(Error::AllocationFailed(usize::MAX)))?;
+            let mut rgb_row = Vec::new();
+            rgb_row
+                .try_reserve_exact(row_bytes)
+                .map_err(|_| at!(Error::AllocationFailed(row_bytes)))?;
+            rgb_row.resize(row_bytes, 0);
+            for y in 0..pixels.height() {
+                stop.check().map_err(|r| at!(Error::Stopped(r)))?;
+                plan.convert_row(pixels.row(y), &mut rgb_row, pixels.width())
+                    .map_err(map_convert_error)?;
+                enc.push_packed(&rgb_row, &stop)
+                    .map_err(map_jpeg_encode_error)?;
+            }
         }
         enc.finish().map_err(map_jpeg_encode_error)
     }
-}
-
-fn is_native_sdr_jpeg_fast_path(spec: &zenpixels::PixelFormat) -> bool {
-    matches!(spec.layout(), PixelFormat::RGB8 | PixelFormat::RGBA8)
-        && matches!(
-            spec.color(),
-            ColorSpace::Rgb {
-                primaries: ColorPrimaries::Bt709
-                    | ColorPrimaries::DisplayP3
-                    | ColorPrimaries::Bt2020,
-                transfer: TransferFunction::Srgb,
-                range: SignalRange::Full,
-                ..
-            }
-        )
 }
 
 fn normalize_cms_icc_if_needed(buf: &PixelBuffer, stop: &impl Stop) -> Result<Option<PixelBuffer>> {
@@ -625,18 +610,14 @@ fn normalize_cms_icc_if_needed(buf: &PixelBuffer, stop: &impl Stop) -> Result<Op
     }
     validate_ultrahdr_dimensions(buf.width(), buf.height())?;
     require_supported_format(buf.format().layout())?;
-    // If ultrahdr-core natively substitutes this matrix+TRC ICC profile, let
-    // the core path handle it without invoking a CMS transform.
     if ultrahdr_core::validate_ultrahdr_image(buf).is_ok() {
         return Ok(None);
     }
-
     let target_alpha = match buf.format().color().alpha() {
         AlphaMode::Straight => AlphaMode::Straight,
         AlphaMode::Premultiplied => {
             return Err(at!(Error::InvalidPixelData(
-                "premultiplied alpha ICC input is not supported; unpremultiply before encoding"
-                    .into(),
+                "premultiplied alpha ICC input is not supported".into(),
             )));
         }
         _ => AlphaMode::Opaque,
@@ -656,90 +637,14 @@ fn normalize_cms_icc_if_needed(buf: &PixelBuffer, stop: &impl Stop) -> Result<Op
         .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT)
         .with_cms(Arc::new(Lcms));
     let pulse = StopOnly::borrowed(stop);
-    let converted = PixelPlan::convert_with_pulse(
+    PixelPlan::convert_with_pulse(
         &buf.as_view(),
         &dst_spec,
         &policy,
         PeakSource::Measured,
         Some(&pulse),
     )
-    .map_err(map_convert_error)?;
-    Ok(Some(converted))
-}
-
-fn convert_sdr_to_rgb8(
-    sdr: &PixelBuffer,
-    target_primaries: ColorPrimaries,
-    stop: &impl Stop,
-) -> Result<PixelBuffer> {
-    let alpha_policy = if sdr.format().color().alpha() == AlphaMode::Premultiplied {
-        AlphaPolicy::CompositeOnto(Color::BLACK)
-    } else {
-        AlphaPolicy::DiscardUnchecked
-    };
-    let mut policy = ConvertPolicy::codec_fit()
-        .with_alpha(alpha_policy)
-        .with_diffuse_white(DiffuseWhite::BT2408)
-        .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT);
-    if matches!(sdr.format().color(), ColorSpace::Icc { .. }) {
-        policy = policy.with_cms(Arc::new(Lcms));
-    }
-    let dst_spec = zenpixels::PixelFormat::new_const(
-        PixelFormat::RGB8,
-        ColorSpace::rgb(
-            target_primaries,
-            TransferFunction::Srgb,
-            SignalRange::Full,
-            AlphaMode::None,
-            None,
-        ),
-    );
-    let pulse = StopOnly::borrowed(stop);
-    // Narrow BT.2020 HLG needs full-range expansion before BT.2100 OOTF.
-    if matches!(
-        sdr.format().color(),
-        ColorSpace::Rgb {
-            primaries: ColorPrimaries::Bt2020,
-            transfer: TransferFunction::Hlg(HlgMode::Scene),
-            range: SignalRange::Narrow,
-            ..
-        }
-    ) {
-        let full_hlg = zenpixels::PixelFormat::new_const(
-            PixelFormat::RGBAF32,
-            ColorSpace::rgb(
-                ColorPrimaries::Bt2020,
-                TransferFunction::Hlg(HlgMode::Scene),
-                SignalRange::Full,
-                AlphaMode::Opaque,
-                None,
-            ),
-        );
-        let expanded = PixelPlan::convert_with_pulse(
-            &sdr.as_view(),
-            &full_hlg,
-            &ConvertPolicy::working_linear(),
-            PeakSource::Measured,
-            Some(&pulse),
-        )
-        .map_err(map_convert_error)?;
-        return PixelPlan::convert_with_pulse(
-            &expanded.as_view(),
-            &dst_spec,
-            &policy,
-            PeakSource::Measured,
-            Some(&pulse),
-        )
-        .map_err(map_convert_error);
-    }
-
-    PixelPlan::convert_with_pulse(
-        &sdr.as_view(),
-        &dst_spec,
-        &policy,
-        PeakSource::Measured,
-        Some(&pulse),
-    )
+    .map(Some)
     .map_err(map_convert_error)
 }
 
@@ -752,34 +657,7 @@ fn map_convert_error(err: zenpixels::At<ConvertError>) -> whereat::At<Error> {
 }
 
 fn base_primaries(buffer: &PixelBuffer) -> ColorPrimaries {
-    match buffer.format().color() {
-        ColorSpace::Rgb { primaries, .. } => map_base_primaries(*primaries),
-        ColorSpace::RgbCustom { .. } => ColorPrimaries::Bt2020,
-        ColorSpace::Gray { .. } => ColorPrimaries::Bt709,
-        ColorSpace::Icc {
-            profile,
-            color_channels,
-            intent,
-            ..
-        } => {
-            if *color_channels == 1 {
-                return ColorPrimaries::Bt709;
-            }
-            match zenpixels::icc::IccIdentification::from_icc_for_intent(
-                profile,
-                *intent,
-                zenpixels::IccMatchTolerance::RelaxedTrc,
-            ) {
-                Some(id) => map_base_primaries(id.primaries()),
-                None => ColorPrimaries::Bt2020,
-            }
-        }
-        _ => ColorPrimaries::Bt709,
-    }
-}
-
-fn map_base_primaries(primaries: ColorPrimaries) -> ColorPrimaries {
-    match primaries {
+    let map = |p| match p {
         ColorPrimaries::Bt709
         | ColorPrimaries::Bt470Bg
         | ColorPrimaries::Bt601
@@ -787,6 +665,22 @@ fn map_base_primaries(primaries: ColorPrimaries) -> ColorPrimaries {
         | ColorPrimaries::Ebu3213 => ColorPrimaries::Bt709,
         ColorPrimaries::DisplayP3 | ColorPrimaries::DciP3 => ColorPrimaries::DisplayP3,
         _ => ColorPrimaries::Bt2020,
+    };
+    match buffer.format().color() {
+        ColorSpace::Rgb { primaries, .. } => map(*primaries),
+        ColorSpace::RgbCustom { .. } => ColorPrimaries::Bt2020,
+        ColorSpace::Icc {
+            profile,
+            color_channels,
+            intent,
+            ..
+        } if *color_channels != 1 => zenpixels::icc::IccIdentification::from_icc_for_intent(
+            profile,
+            *intent,
+            zenpixels::IccMatchTolerance::RelaxedTrc,
+        )
+        .map_or(ColorPrimaries::Bt2020, |id| map(id.primaries())),
+        _ => ColorPrimaries::Bt709,
     }
 }
 

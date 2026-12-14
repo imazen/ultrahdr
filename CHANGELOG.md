@@ -47,15 +47,20 @@ All notable changes to the two crates and shared tooling are documented here.
   `compute_gainmap` continues to use the configured grid.
 - `tonemap_image_to_srgb8_with_stop` checks for cancellation between rows.
 - Pixel-plane access supports banded buffers as well as contiguous buffers.
-- Expanded packed pixel input support via `zenpixels-convert`: `RGB10A2`
+- All packed pixel/color conversions (`compute_gainmap`, `apply_gainmap`,
+  `tonemap_image_to_srgb8`, and `AdaptiveTonemapper`) now delegate directly to
+  `zenpixels-convert` (row-streaming `RowPlan` / `PixelPlan`), removing all
+  hand-rolled pixel unpack/pack, transfer, gamut, alpha, and `f16` loops and
+  dropping the optional `half` dependency from `ultrahdr-core` (the `f16`
+  feature gate is preserved). Supported inputs now include `RGB10A2`
   (PQ/HLG/Linear/sRGB), `RGBF32`, 16-bit integer (`RGB16`, `RGBA16`, `BGR*`,
   `RGBX*`, `U10_LSB`, `U12_LSB`, `P010` interleaved, `RGB565`), 8-bit
-  `BGRA8`/`BGR8`/`RGBX8`/`BGRX8`, grayscale + alpha (`GRAY16`, `GRAYF32`,
-  `GRAYA8`, `GRAYA16`, `GRAYAF32`, and `GRAYF16`/`GRAYAF16` under `f16`),
-  narrow studio signal range, wide-gamut/custom primaries (`AdobeRgb`,
-  `DciP3`, `ColorSpace::RgbCustom`), and substitutable matrix+TRC
-  `ColorSpace::Icc` profiles. Existing full-range `RGBA8`/`RGB8`/`RGBAF32`/
-  `GRAY8` (and `f16`) paths remain untouched and bit-exact.
+  `BGRA8`/`BGR8`/`RGBX8`/`BGRX8`, grayscale + alpha (`GRAY*`, `GRAYA*`),
+  narrow studio range, wide-gamut/custom primaries (`AdobeRgb`, `DciP3`,
+  `ColorSpace::RgbCustom`), and natively substitutable matrix+TRC ICC profiles.
+  Also fixes pre-existing bugs where `apply_gainmap` ignored `Transfer::Srgb`
+  on `GRAY8` and `tonemap_image_to_srgb8` applied a spurious BT.2020→BT.709
+  matrix to linear inputs.
 - `pixel_buffer_from_planar` and `pixel_buffer_from_planar_with_stop` for
   multi-plane `PlanarView` inputs (`P010` PQ/HLG, `NV12`, planar YCbCr/RGB,
   and monochrome), outputting BT.2408-anchored linear `RGBAF32`.
@@ -299,11 +304,14 @@ an existing GitHub release uses the 0.4.1 tag for the July 2026 snapshot.
 - `Encoder::set_hdr_planar` and `Encoder::set_sdr_planar` (plus crate-root
   re-exports `pixel_buffer_from_planar` and `pixel_buffer_from_planar_with_stop`)
   for `P010` PQ/HLG, `NV12`, and planar YCbCr/RGB/monochrome inputs.
-- `Encoder` now accepts `RGB10A2` PQ/HLG, `RGBF32`, 16-bit, `GRAY*`,
-  `BGRA8`/`RGBX8`, narrow-range, wide-gamut, and non-substitutable ICC
-  (`zenpixels-convert` `lcms` backend) inputs for both HDR and SDR base
-  encoding, while keeping the existing `RGB8`/`RGBA8` sRGB fast path
-  byte-identical.
+- All pixel, alpha, luma-collapse, BT.2446A (`decode_full_sdr`), and ICC
+  (`cms-lcms`) conversions in `Encoder` and `Decoder` now delegate to
+  `zenpixels-convert` (`RowPlan`/`PixelPlan`), fixing `decode_full_sdr`'s
+  missing BT.2020 working-gamut conversion and eliminating hand-rolled
+  `RGB↔RGBA`, `Gray→RGBA`, `RGB→Gray`, and `Bt2446A` pixel loops.
+  `get_icc_profile_for_gamut` uses `zenpixels-convert` (`icc-db`) for Display P3
+  and BT.2020/sRGB profiles (retaining `moxcms` solely for `Bt709`/sRGB until
+  `zenpixels-convert` exports an sRGB ICC profile byte slice).
 - Bidirectional `libultrahdr` (`ultrahdr_app`) parity tests for `RGBA1010102`
   PQ/HLG and `P010` PQ/HLG, plus compiling `examples/format_conversions.rs`.
 

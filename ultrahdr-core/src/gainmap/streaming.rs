@@ -13,8 +13,8 @@
 //! # Linear f32 Input/Output
 //!
 //! All streaming APIs work with **linear f32 RGB** data. The caller is responsible
-//! for converting encoded formats (sRGB, PQ, HLG) to/from linear using an external
-//! CMS such as moxcms.
+//! for converting encoded formats (sRGB, PQ, HLG) to/from linear using
+//! `zenpixels-convert` (or an equivalent color-conversion pipeline).
 //!
 //! ```text
 //! Decode: SDR (linear f32) + GainMap → HDR (linear f32)

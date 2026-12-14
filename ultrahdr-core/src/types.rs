@@ -165,14 +165,6 @@ pub fn descriptor_for(
     zenpixels::PixelFormat::new_const(format, color)
 }
 
-pub(crate) fn pixel_primaries(spec: &zenpixels::PixelFormat) -> ColorPrimaries {
-    spec.primaries().unwrap_or(ColorPrimaries::Bt709)
-}
-
-pub(crate) fn pixel_transfer(spec: &zenpixels::PixelFormat) -> TransferFunction {
-    spec.transfer().unwrap_or(TransferFunction::Unknown)
-}
-
 /// Controls which metadata format(s) to embed in Ultra HDR output.
 ///
 /// For maximum cross-platform compatibility, use [`Both`](Self::Both) (the default).
@@ -268,7 +260,7 @@ pub fn validate_ultrahdr_slice(slice: &PixelSlice<'_>) -> Result<()> {
 
 fn require_supported_spec(spec: &zenpixels::PixelFormat) -> Result<()> {
     require_supported_format(spec.layout())?;
-    crate::convert::validate_color_spec(spec)
+    crate::convert::validate_color(spec.color(), Some(spec))
 }
 
 /// Allocate a [`PixelBuffer`] for ultrahdr-core's kernels.
@@ -338,7 +330,7 @@ pub fn pixel_buffer_from_planar_with_stop(
     planar: &zenpixels::PlanarView<'_>,
     stop: impl enough::Stop,
 ) -> Result<PixelBuffer> {
-    crate::convert::pixel_buffer_from_planar_with_stop(planar, stop)
+    crate::convert::from_planar(planar, stop)
 }
 
 fn error_size_hint<E>(_: &E) -> usize {
@@ -727,7 +719,7 @@ mod tests {
         assert_eq!(buf.width(), 16);
         assert_eq!(buf.height(), 16);
         assert_eq!(buf.format().layout(), PixelFormat::RGBA8);
-        assert_eq!(pixel_primaries(buf.format()), ColorPrimaries::Bt709);
+        assert_eq!(buf.format().primaries(), Some(ColorPrimaries::Bt709));
 
         // Reject zero dimensions.
         assert!(

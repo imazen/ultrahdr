@@ -1,167 +1,90 @@
-//! Compiling examples for format conversion, `P010` / `RGB10A2` Ultra HDR
-//! encoding, downstream output conversion, arbitrary ICC conversion via CMS,
-//! and zero-reencode metadata rewrite.
+//! Minimal runnable example: `RGB10A2` PQ, planar `P010` PQ, `zenpixels-convert`
+//! (`RGB10A2` + `Lcms` ICC), and zero-reencode metadata rewrite.
 //!
-//! Run with: `cargo run -p ultrahdr-rs --example format_conversions`
+//! Run: `cargo run -p ultrahdr-rs --example format_conversions`
 
 use std::sync::Arc;
 use ultrahdr_rs::{
-    ColorPrimaries, Decoder, Encoder, HdrOutputFormat, PixelBuffer, PixelFormat, Result,
-    TransferFunction, encode_ultrahdr_with_metadata_policy, pixel_buffer_from_vec,
+    ColorPrimaries as CP, Decoder, Encoder, HdrOutputFormat, PixelBuffer, PixelFormat as PF,
+    Result, TransferFunction as TF, encode_ultrahdr_with_metadata_policy, pixel_buffer_from_vec,
 };
 use zenpixels::{
-    AlphaMode, BitPacking, ChromaSiting, Cicp, ColorSpace, DiffuseWhite, HlgRendering,
-    MatrixCoefficients, PixelFormat as ZenFormat, PlanarView, PlaneFormat, PlaneRole, PlaneView,
-    Primaries, RenderingIntent, SampleType, SignalRange, Transfer,
+    AlphaMode as A, BitPacking as BP, ChromaSiting, ColorSpace as CS, DiffuseWhite,
+    MatrixCoefficients as MC, PixelFormat as ZF, PlanarView, PlaneFormat, PlaneRole as PR,
+    PlaneView, Primaries as P, RenderingIntent as RI, SampleType as ST, SignalRange as SR,
+    Transfer as T,
 };
-use zenpixels_convert::{
-    AlphaPolicy, CaptureScratch, ConvertPolicy, Lcms, PixelPlan, PlanarCapturePlan,
-    PlanarCaptureSpec,
-};
+use zenpixels_convert::{ConvertPolicy, Lcms, PixelPlan};
 
 fn main() -> Result<()> {
     let (w, h) = (32u32, 32u32);
+    let pq = ultrahdr_core::color::transfer::pq_oetf(1000.0 / 10000.0);
 
-    // 1. Direct RGB10A2 PQ HDR encode
-    let pq_1000 = ultrahdr_core::color::transfer::pq_oetf(1000.0 / 10000.0);
-    let c10 = (pq_1000 * 1023.0).round() as u32;
-    let word = c10 | (c10 << 10) | (c10 << 20) | (3 << 30);
-    let mut rgb10a2_bytes = Vec::with_capacity((w * h * 4) as usize);
-    for _ in 0..(w * h) {
-        rgb10a2_bytes.extend_from_slice(&word.to_le_bytes());
-    }
-    let hdr_10bit = pixel_buffer_from_vec(
-        rgb10a2_bytes,
-        w,
-        h,
-        PixelFormat::RGB10A2,
-        ColorPrimaries::Bt2020,
-        TransferFunction::Pq,
-    )?;
+    // 1. Direct RGB10A2 PQ encode
+    let c = (pq * 1023.0).round() as u32;
+    let px = (c | (c << 10) | (c << 20) | (3 << 30)).to_le_bytes();
+    let raw: Vec<u8> = (0..w * h).flat_map(|_| px).collect();
+    let hdr = pixel_buffer_from_vec(raw, w, h, PF::RGB10A2, CP::Bt2020, TF::Pq)?;
     let mut enc = Encoder::new();
-    enc.set_hdr_image(hdr_10bit);
-    let uhdr_jpg = enc.encode()?;
+    enc.set_hdr_image(hdr);
+    let uhdr = enc.encode()?;
 
-    // 2. Direct P010 PQ planar HDR encode
-    let y_fmt = PlaneFormat::new(PlaneRole::Y, SampleType::U16)
-        .try_with_packing(BitPacking::P010)
+    // 2. Direct P010 PQ planar encode
+    let yf = PlaneFormat::new(PR::Y, ST::U16)
+        .try_with_packing(BP::P010)
         .unwrap();
-    let uv_fmt = PlaneFormat::new(PlaneRole::CbCr, SampleType::U16)
-        .try_with_packing(BitPacking::P010)
+    let uvf = PlaneFormat::new(PR::CbCr, ST::U16)
+        .try_with_packing(BP::P010)
         .unwrap()
         .try_with_subsampling(2, 2)
         .unwrap();
-    let y_code = ((64.0 + 876.0 * pq_1000).round() as u16) << 6;
-    let y_bytes: Vec<u8> = (0..(w * h)).flat_map(|_| y_code.to_ne_bytes()).collect();
-    let c_code = 512u16 << 6;
-    let uv_bytes: Vec<u8> = (0..((w / 2) * (h / 2) * 2))
-        .flat_map(|_| c_code.to_ne_bytes())
-        .collect();
-    let y_plane = PlaneView::new(&y_bytes, w, h, w as usize * 2, y_fmt).unwrap();
-    let uv_plane = PlaneView::new(&uv_bytes, w / 2, h / 2, w as usize * 2, uv_fmt).unwrap();
-    let p010_view = PlanarView::new(w, h, &[y_plane, uv_plane])
+    let yc = (((64.0 + 876.0 * pq).round() as u16) << 6).to_le_bytes();
+    let cc = (512u16 << 6).to_le_bytes();
+    let yb: Vec<u8> = (0..w * h).flat_map(|_| yc).collect();
+    let uvb: Vec<u8> = (0..(w / 2) * (h / 2) * 2).flat_map(|_| cc).collect();
+    let pl = [
+        PlaneView::new(&yb, w, h, 64, yf).unwrap(),
+        PlaneView::new(&uvb, 16, 16, 64, uvf).unwrap(),
+    ];
+    let p010 = PlanarView::new(w, h, &pl)
         .unwrap()
-        .with_color(ColorSpace::rgb(
-            Primaries::Bt2020,
-            Transfer::Pq,
-            SignalRange::Narrow,
-            AlphaMode::None,
-            None,
-        ))
-        .with_matrix_coefficients(MatrixCoefficients::BT2020_NCL)
+        .with_color(CS::rgb(P::Bt2020, T::Pq, SR::Narrow, A::None, None))
+        .with_matrix_coefficients(MC::BT2020_NCL)
         .with_chroma_siting(ChromaSiting::TopLeft);
-
     let mut enc_p010 = Encoder::new();
-    enc_p010.set_hdr_planar(&p010_view)?;
-    let _p010_jpg = enc_p010.encode()?;
+    enc_p010.set_hdr_planar(&p010)?;
+    let _ = enc_p010.encode()?;
 
-    // 3. Convert decoded LinearFloat HDR (already tagged BT.2408 = 203 cd/m²)
-    //    to RGB10A2 PQ or P010 PQ using zenpixels-convert.
-    let dec = Decoder::new(&uhdr_jpg)?;
-    let hdr_linear = dec.decode_hdr_with_format(4.0, HdrOutputFormat::LinearFloat)?;
-    let out_policy = ConvertPolicy::codec_fit()
-        .with_diffuse_white(DiffuseWhite::BT2408)
-        .with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT);
+    // 3. Decode LinearFloat -> RGB10A2 PQ & Lcms ICC via zenpixels-convert
+    let dec = Decoder::new(&uhdr)?;
+    let lin = dec.decode_hdr_with_format(4.0, HdrOutputFormat::LinearFloat)?;
+    let pq_cs = CS::rgb(P::Bt2020, T::Pq, SR::Full, A::Straight, None);
+    let dst_pq = ZF::new(PF::RGB10A2, pq_cs).unwrap();
+    let _ = PixelPlan::convert(&lin.as_view(), &dst_pq, &ConvertPolicy::codec_fit()).unwrap();
 
-    let dst_rgb10a2_pq = ZenFormat::new(
-        PixelFormat::RGB10A2,
-        ColorSpace::rgb(
-            Primaries::Bt2020,
-            Transfer::Pq,
-            SignalRange::Full,
-            AlphaMode::Straight,
-            None,
-        ),
-    )
-    .unwrap();
-    let _hdr_rgb10a2 = PixelPlan::convert(&hdr_linear.as_view(), &dst_rgb10a2_pq, &out_policy)
-        .expect("convert LinearFloat -> RGB10A2 PQ");
-
-    let p010_capture_policy = out_policy.clone().with_alpha(AlphaPolicy::DiscardUnchecked);
-    let cap_spec = PlanarCaptureSpec::full_frame(
-        w,
-        h,
-        [y_fmt, uv_fmt],
-        ChromaSiting::TopLeft,
-        Cicp::new(9, 16, 9, false),
+    let p3 = Arc::from(zenpixels_convert::icc_profiles::DISPLAY_P3_V2);
+    let icc_cs = CS::icc(p3, 3, A::None, RI::AbsoluteColorimetric);
+    let icc = PixelBuffer::from_bytes(vec![200u8; 3072], w, h, ZF::new(PF::RGB8, icc_cs).unwrap())
+        .unwrap();
+    let lin_cs = CS::rgb(
+        P::Bt2020,
+        T::Linear,
+        SR::Full,
+        A::Opaque,
+        Some(DiffuseWhite::BT2408),
     );
-    let cap_plan =
-        PlanarCapturePlan::build(hdr_linear.format(), cap_spec, &p010_capture_policy).unwrap();
-    let mut scratch = CaptureScratch::owned();
-    let _hdr_p010 = cap_plan
-        .capture_to_buf(hdr_linear.as_view(), &mut scratch)
-        .expect("capture LinearFloat -> P010 PQ");
+    let dst_lin = ZF::new(PF::RGBAF32, lin_cs).unwrap();
+    let cms_pol = ConvertPolicy::working_linear().with_cms(Arc::new(Lcms));
+    let _ = PixelPlan::convert(&icc.as_view(), &dst_lin, &cms_pol).unwrap();
 
-    // 4. Convert an arbitrary ICC-profiled buffer explicitly before passing to
-    //    ultrahdr-core using zenpixels-convert's `Lcms` backend (`cms-lcms`,
-    //    supports U8/U16/F16/F32, AbsoluteColorimetric, and ICC v4 float MPE).
-    let icc_bytes: Arc<[u8]> = Arc::from(zenpixels_convert::icc_profiles::DISPLAY_P3_V2);
-    let icc_src = PixelBuffer::from_bytes(
-        vec![200u8; (w * h * 3) as usize],
-        w,
-        h,
-        ZenFormat::new(
-            PixelFormat::RGB8,
-            ColorSpace::icc(
-                icc_bytes,
-                3,
-                AlphaMode::None,
-                RenderingIntent::AbsoluteColorimetric,
-            ),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let cms_policy = ConvertPolicy::working_linear().with_cms(Arc::new(Lcms));
-    let linear_bt2020 = ZenFormat::new(
-        PixelFormat::RGBAF32,
-        ColorSpace::rgb(
-            Primaries::Bt2020,
-            Transfer::Linear,
-            SignalRange::Full,
-            AlphaMode::Opaque,
-            Some(DiffuseWhite::BT2408),
-        ),
-    )
-    .unwrap();
-    let _core_ready = PixelPlan::convert(&icc_src.as_view(), &linear_bt2020, &cms_policy)
-        .expect("Lcms ICC -> linear BT.2020");
-
-    // 5. Zero-reencode metadata rewrite / privacy filtering (preserves primary
-    //    and gain-map DCT scan bytes untouched).
-    let rewritten = encode_ultrahdr_with_metadata_policy(
-        dec.primary_jpeg().expect("primary JPEG"),
-        dec.gainmap_jpeg().expect("gain map JPEG"),
-        dec.metadata().expect("metadata"),
-        ColorPrimaries::Bt709,
+    // 4. Zero-reencode metadata rewrite
+    let rew = encode_ultrahdr_with_metadata_policy(
+        dec.primary_jpeg().unwrap(),
+        dec.gainmap_jpeg().unwrap(),
+        dec.metadata().unwrap(),
+        CP::Bt709,
         &zencodec::MetadataPolicy::ColorAndRotation,
     )?;
-    assert!(Decoder::new(&rewritten)?.is_ultrahdr());
-
-    println!(
-        "format_conversions OK: uhdr={} B, rewritten={} B",
-        uhdr_jpg.len(),
-        rewritten.len()
-    );
+    println!("OK: uhdr={} B, rewritten={} B", uhdr.len(), rew.len());
     Ok(())
 }

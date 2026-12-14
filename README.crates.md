@@ -347,7 +347,7 @@ Bit-exact `applyGain` and `applyGainCore` parity against libultrahdr and libavif
 - `tonemap` (default) — gates the `zentone` re-exports at the crate root and the `color::tonemap` module. Decoder-only consumers can build with `--no-default-features --features std` to drop the transitive `zentone` dep.
 - `tonemap-bt2446a` — exposes `Bt2446A`, `measure_content_light_level`, `measure_peak` and their types. Off by default.
 - `simd` — enables explicit SIMD via `archmage` / `magetypes` (NEON, SSE4, AVX2, AVX-512, WASM SIMD128).
-- `f16` — f16 (IEEE 754 half-precision) pixel support via the `half` crate. Default-off. Enables `RgbaF16`/`RgbF16`/`GrayF16`/`GrayAF16` input and the `HdrOutputFormat::LinearF16` decode output; without it those formats are rejected with `Error::UnsupportedFormat`.
+- `f16` — f16 (IEEE 754 half-precision) pixel support via `zenpixels-convert`. Default-off. Enables `RgbaF16`/`RgbF16`/`GrayF16`/`GrayAF16` input and the `HdrOutputFormat::LinearF16` decode output; without it those formats are rejected with `Error::UnsupportedFormat`.
 - `resize` — compatibility feature that enables the optional `zenresize` dependency. The gain-map kernels use the same resampling with either setting.
 
 `ultrahdr-rs`:
@@ -367,15 +367,15 @@ Bit-exact `applyGain` and `applyGainCore` parity against libultrahdr and libavif
 
 ## Production supply chain
 
-Both crates use zenpixels for pixel and gain-map types, zencodec and zenmeta
-for shared metadata, and zenpixels-convert for HDR conversion.
-`ultrahdr-rs` uses zenjpeg for JPEG coding, `zenpixels-convert`'s pure-Rust
-`lcms` backend for ICC input color transforms, and moxcms to write built-in
-SDR ICC profiles (zenjpeg also enables `zenpixels-convert`'s moxcms feature).
-The converter uses once_cell's no-std support for shared caches.
-The direct external dependencies also include the pixel-buffer helpers
-bytemuck, imgref and rgb, num-traits for no-std math, thiserror for typed error
-derives, and optional half for f16 conversion.
+Both crates use `zenpixels` for pixel and gain-map types, `zencodec` and
+`zenmeta` for shared metadata, and `zenpixels-convert` for all pixel, transfer,
+gamut, planar, tone-map, and `f16` conversions. `ultrahdr-rs` uses `zenjpeg`
+for JPEG coding and `zenpixels-convert` (`cms-lcms` + `icc-db`) for ICC input
+transforms and Display P3 / BT.2020 ICC profile embedding; `moxcms` is retained
+solely for `get_icc_profile_for_gamut(Bt709)` until `zenpixels-convert` exports
+an sRGB ICC profile byte slice. The converter uses `once_cell`'s `no_std`
+support for shared caches. Direct external dependencies also include
+`bytemuck`, `imgref`, `rgb`, `num-traits` (`no_std` math), and `thiserror`.
 
 ## Acknowledgments
 
