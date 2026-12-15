@@ -108,6 +108,51 @@ fn packed_hdr_formats_roundtrip_gainmap_luminance() {
 }
 
 #[test]
+fn packed_narrow_hlg_roundtrips_reference_white_and_peak() {
+    let (w, h) = (32, 32);
+    let sdr = fill(w, h, PF::RGBA8, CS::SRGB_ALPHA, &[255; 4]);
+    let color = CS::rgb(
+        P::Bt2020,
+        T::Hlg(HlgMode::Scene),
+        SR::Narrow,
+        A::Straight,
+        None,
+    );
+    let pixel = |value: u16| {
+        [value, value, value, u16::MAX]
+            .map(u16::to_ne_bytes)
+            .concat()
+    };
+    // 75% signal and nominal peak within the 16-bit studio range 4096..60160.
+    let hdr = PixelBuffer::from_bytes(
+        split(w, h, &pixel(46_144), &pixel(60_160)),
+        w,
+        h,
+        ZF::new(PF::RGBA16, color).unwrap(),
+    )
+    .unwrap();
+    let cfg = GainMapConfig {
+        scale_factor: 1,
+        max_boost: 10.0,
+        alternate_hdr_headroom: 10.0,
+        ..Default::default()
+    };
+    let (map, metadata) = compute_gainmap(&hdr, &sdr, &cfg, Unstoppable).unwrap();
+    let rec = apply_gainmap(
+        &sdr,
+        &map,
+        &metadata,
+        10.0,
+        HdrOutputFormat::LinearFloat,
+        Unstoppable,
+    )
+    .unwrap();
+    let (white, peak) = (f32_px(&rec, 8, 16)[0], f32_px(&rec, 24, 16)[0]);
+    assert!((white - 1.0).abs() < 0.08, "reference white: {white}");
+    assert!((peak - 1000.0 / 203.0).abs() < 0.15, "peak: {peak}");
+}
+
+#[test]
 fn packed_sdr_formats_table_apply_and_compute() {
     let (w, h) = (16, 16);
     let hdr_px = [2.0f32, 2.0, 2.0, 1.0].map(f32::to_ne_bytes).concat();
@@ -315,17 +360,6 @@ fn refuses_invalid_color_spaces_and_propagates_cancellation() {
             "abs-icc",
             PF::RGB8,
             CS::icc(icc, 3, A::None, RI::AbsoluteColorimetric),
-        ),
-        (
-            "narrow-hlg",
-            PF::RGBA16,
-            CS::rgb(
-                P::Bt2020,
-                T::Hlg(HlgMode::Scene),
-                SR::Narrow,
-                A::Straight,
-                None,
-            ),
         ),
     ];
     for (name, fmt, cs) in bad {
