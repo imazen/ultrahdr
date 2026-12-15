@@ -108,6 +108,87 @@ fn packed_hdr_formats_roundtrip_gainmap_luminance() {
 }
 
 #[test]
+fn packed_narrow_hlg_matches_independent_u16_reference() {
+    use zenpixels::{DiffuseWhite, HlgRendering};
+    use zenpixels_convert::{ConvertPolicy, PixelPlan};
+
+    // Python binary64 oracle in reference/packed_narrow_hlg.py. The columns
+    // are packed HLG input, decoded linear U16, gain-map U8, and reconstructed
+    // linear U16. A linear U16 code covers 0..1624 cd/m² (8 × 203) and rounds
+    // to nearest. Both comparisons require exact code equality.
+    let oracle: [(u16, u16, u8, u16); 8] = [
+        (4_096, 0, 25, 0),
+        (8_192, 20, 30, 19),
+        (18_112, 388, 76, 385),
+        (32_128, 2_046, 129, 2_039),
+        (39_840, 4_220, 155, 4_264),
+        (46_144, 8_198, 179, 8_306),
+        (53_152, 17_946, 207, 17_926),
+        (60_160, 40_354, 237, 40_677),
+    ];
+    let (w, h) = (24, 4);
+    let pixels = oracle
+        .iter()
+        .cycle()
+        .take((w * h) as usize)
+        .flat_map(|&(code, _, _, _)| [code, code, code, u16::MAX])
+        .flat_map(u16::to_ne_bytes)
+        .collect();
+    let color = CS::rgb(
+        P::Bt2020,
+        T::Hlg(HlgMode::Scene),
+        SR::Narrow,
+        A::Straight,
+        None,
+    );
+    let hdr = PixelBuffer::from_bytes(pixels, w, h, ZF::new(PF::RGBA16, color).unwrap()).unwrap();
+    let sdr = fill(w, h, PF::RGBA8, CS::SRGB_ALPHA, &[255; 4]);
+    let linear_format = descriptor_for(PF::RGBAF32, CP::Bt2020, TF::Linear)
+        .with_diffuse_white(DiffuseWhite::BT2408);
+    let policy =
+        ConvertPolicy::working_linear().with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT);
+    let decoded = PixelPlan::convert(&hdr.as_view(), &linear_format, &policy).unwrap();
+    let cfg = GainMapConfig {
+        scale_factor: 1,
+        min_boost: 1.0 / 128.0,
+        max_boost: 8.0,
+        alternate_hdr_headroom: 8.0,
+        ..Default::default()
+    };
+    let (map, metadata) = compute_gainmap(&hdr, &sdr, &cfg, Unstoppable).unwrap();
+    let reconstructed = apply_gainmap(
+        &sdr,
+        &map,
+        &metadata,
+        8.0,
+        HdrOutputFormat::LinearFloat,
+        Unstoppable,
+    )
+    .unwrap();
+    let quantize_u16 = |sample: f32| (f64::from(sample) * 65_535.0 / 8.0).round() as u16;
+    for y in 0..h {
+        for x in 0..w {
+            let (code, decoded_u16, gain, reconstructed_u16) = oracle[x as usize % oracle.len()];
+            let [r, g, b, alpha] = f32_px(&decoded, x, y);
+            assert_eq!(
+                [r, g, b].map(quantize_u16),
+                [decoded_u16; 3],
+                "HLG decode at {code}"
+            );
+            assert_eq!(alpha, 1.0);
+            assert_eq!(map.data[(y * w + x) as usize], gain, "gain code at {code}");
+            let [r, g, b, alpha] = f32_px(&reconstructed, x, y);
+            assert_eq!(
+                [r, g, b].map(quantize_u16),
+                [reconstructed_u16; 3],
+                "HLG reconstruction at {code}",
+            );
+            assert_eq!(alpha, 1.0);
+        }
+    }
+}
+
+#[test]
 fn packed_sdr_formats_table_apply_and_compute() {
     let (w, h) = (16, 16);
     let hdr_px = [2.0f32, 2.0, 2.0, 1.0].map(f32::to_ne_bytes).concat();
@@ -315,17 +396,6 @@ fn refuses_invalid_color_spaces_and_propagates_cancellation() {
             "abs-icc",
             PF::RGB8,
             CS::icc(icc, 3, A::None, RI::AbsoluteColorimetric),
-        ),
-        (
-            "narrow-hlg",
-            PF::RGBA16,
-            CS::rgb(
-                P::Bt2020,
-                T::Hlg(HlgMode::Scene),
-                SR::Narrow,
-                A::Straight,
-                None,
-            ),
         ),
     ];
     for (name, fmt, cs) in bad {

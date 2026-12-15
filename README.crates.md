@@ -371,9 +371,8 @@ Both crates use `zenpixels` for pixel and gain-map types, `zencodec` and
 `zenmeta` for shared metadata, and `zenpixels-convert` for all pixel, transfer,
 gamut, planar, tone-map, and `f16` conversions. `ultrahdr-rs` uses `zenjpeg`
 for JPEG coding and `zenpixels-convert` (`cms-lcms` + `icc-db`) for ICC input
-transforms and Display P3 / BT.2020 ICC profile embedding; `moxcms` is retained
-solely for `get_icc_profile_for_gamut(Bt709)` until `zenpixels-convert` exports
-an sRGB ICC profile byte slice. The converter uses `once_cell`'s `no_std`
+transforms and explicit sRGB, Display P3, and BT.2020/sRGB profile embedding.
+The converter uses `once_cell`'s `no_std`
 support for shared caches. Direct external dependencies also include
 `bytemuck`, `imgref`, `rgb`, `num-traits` (`no_std` math), and `thiserror`.
 

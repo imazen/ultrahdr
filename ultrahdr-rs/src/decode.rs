@@ -16,7 +16,7 @@ use zenpixels_convert::{
     ConvertError, ConvertPolicy, DepthPolicy, LumaCoefficients, LumaDomain, PixelPlan, StopOnly,
 };
 
-use crate::container::{self, AppSegment};
+use crate::container;
 
 /// Caller-supplied resource limits for [`Decoder`] decode paths.
 ///
@@ -294,9 +294,12 @@ impl<'a> Decoder<'a> {
             // color conversion", #27); those fall through to the RGB path.
             // (A cancelled Gray decode also falls through, but the RGB
             // path's own stop check re-raises `Stopped` immediately.)
-            if let Ok((width, height, data)) =
-                decode_jpeg_to_grayscale_bytes(gainmap_data, self.limits.as_ref(), &stop)
-            {
+            if let Ok((width, height, data)) = decode_gainmap_bytes(
+                gainmap_data,
+                zenjpeg::decoder::PixelFormat::Gray,
+                self.limits.as_ref(),
+                &stop,
+            ) {
                 return Ok(GainMap {
                     width,
                     height,
@@ -306,8 +309,12 @@ impl<'a> Decoder<'a> {
             }
         }
 
-        let (width, height, rgb) =
-            decode_jpeg_to_rgb_bytes(gainmap_data, self.limits.as_ref(), &stop)?;
+        let (width, height, rgb) = decode_gainmap_bytes(
+            gainmap_data,
+            zenjpeg::decoder::PixelFormat::Rgb,
+            self.limits.as_ref(),
+            &stop,
+        )?;
         let collapse = match single_channel {
             // Metadata says luma-only: collapse regardless of decode noise.
             Some(true) => true,
@@ -494,26 +501,20 @@ impl<'a> Decoder<'a> {
         PixelPlan::convert(&hdr.as_view(), &dst_spec, &policy).map_err(map_convert_error)
     }
 
-    /// Parse the Ultra HDR structure.
-    ///
-    /// Uses `container::scan_segments` for efficient marker-to-marker scanning
-    /// instead of byte-by-byte search.
+    /// Parse the Ultra HDR structure using zenjpeg's marker and MPF readers.
     fn parse(&mut self) -> Result<()> {
         // Check for valid JPEG
         if self.data.len() < 4 || self.data[0] != 0xFF || self.data[1] != 0xD8 {
             return Err(at!(Error::DecodeError("Not a valid JPEG".into())));
         }
 
-        // Scan APP segments efficiently (walks marker-to-marker, not byte-by-byte)
-        let segments = container::scan_segments(self.data);
-
         // Find XMP metadata with hdrgm namespace in primary
-        if let Some(xmp_str) = find_xmp_in_segments(&segments)
+        if let Some(xmp_str) = first_xmp(self.data)
             && (xmp_str.contains("hdrgm:") || xmp_str.contains("http://ns.adobe.com/hdr-gain-map/"))
         {
             self.is_ultrahdr = true;
             // Try parsing numeric metadata from primary XMP (legacy format)
-            if let Ok((metadata, _)) = parse_xmp(&xmp_str)
+            if let Ok((metadata, _)) = parse_xmp(xmp_str)
                 && (metadata.alternate_hdr_headroom().to_f64() != 0.0
                     || metadata.channel(0).max_gain_stops().to_f64() != 0.0)
             {
@@ -533,7 +534,7 @@ impl<'a> Decoder<'a> {
             // primary_size that cuts off the last MCU row's entropy-coded data.
             // libultrahdr's own decoder uses a JpegScanner (see jpegr.cpp
             // extractPrimaryImageAndGainMap) for exactly this reason.
-            if let Some(bounds) = container::primary_bounds(self.data) {
+            if let Some(bounds) = zenjpeg::container::primary_bounds(self.data) {
                 self.primary_jpeg = Some((bounds.start, bounds.end));
             } else {
                 // Fallback to MPF's size if marker scan somehow fails.
@@ -557,19 +558,6 @@ impl<'a> Decoder<'a> {
             if gm_end <= self.data.len() {
                 self.gainmap_jpeg = Some((gm_start, gm_end));
                 self.is_ultrahdr = true;
-
-                // Check gain map JPEG for metadata XMP (modern format:
-                // libultrahdr puts metadata in the secondary JPEG's XMP).
-                if self.metadata.is_none() {
-                    let gm = &self.data[gm_start..gm_end];
-                    let gm_segments = container::scan_segments(gm);
-                    if let Some(gm_xmp) = find_xmp_in_segments(&gm_segments)
-                        && gm_xmp.contains("hdrgm:")
-                        && let Ok((metadata, _)) = parse_xmp(&gm_xmp)
-                    {
-                        self.metadata = Some(metadata);
-                    }
-                }
             }
         }
 
@@ -579,33 +567,26 @@ impl<'a> Decoder<'a> {
             if boundaries.len() >= 2 {
                 self.primary_jpeg = Some((boundaries[0].start, boundaries[0].end));
                 self.gainmap_jpeg = Some((boundaries[1].start, boundaries[1].end));
-
-                // Also try to find metadata in the gain map JPEG
-                if self.metadata.is_none()
-                    && let Some(gm_data) = self.data.get(boundaries[1].clone())
-                {
-                    let gm_segments = container::scan_segments(gm_data);
-                    if let Some(gm_xmp) = find_xmp_in_segments(&gm_segments)
-                        && gm_xmp.contains("hdrgm:")
-                        && let Ok((metadata, _)) = parse_xmp(&gm_xmp)
-                    {
-                        self.metadata = Some(metadata);
-                    }
-                }
             }
         }
 
-        if let Some((start, end)) = self.gainmap_jpeg
-            && let Some(gainmap) = self.data.get(start..end)
-            && let Some(metadata) = zenjpeg::container::marker::iter(gainmap)
+        if let Some(gainmap) = self.gainmap_jpeg() {
+            let iso = zenjpeg::container::marker::iter(gainmap)
                 .filter(|segment| segment.kind == zenjpeg::container::marker::MarkerKind::App(2))
                 .filter(|segment| segment.payload.starts_with(ISO_21496_1_URN))
                 .find_map(|segment| {
                     parse_iso21496_fmt(segment.payload, Iso21496Format::JpegApp2BodyWithUrn).ok()
-                })
-        {
-            self.metadata = Some(metadata);
-            self.is_ultrahdr = true;
+                });
+            if let Some(metadata) = iso {
+                self.metadata = Some(metadata);
+                self.is_ultrahdr = true;
+            } else if self.metadata.is_none()
+                && let Some(xmp) = first_xmp(gainmap)
+                && xmp.contains("hdrgm:")
+                && let Ok((metadata, _)) = parse_xmp(xmp)
+            {
+                self.metadata = Some(metadata);
+            }
         }
 
         // Set primary to full data if not found via MPF
@@ -628,23 +609,14 @@ impl<'a> Decoder<'a> {
     }
 }
 
-/// Find XMP data in pre-scanned APP segments.
-///
-/// This is O(segments) instead of O(bytes), since we use the already-scanned
-/// segment list from `container::scan_segments`.
-fn find_xmp_in_segments(segments: &[AppSegment]) -> Option<String> {
-    let xmp_ns = b"http://ns.adobe.com/xap/1.0/\0";
-
-    for seg in segments {
-        if seg.is_xmp() && seg.data.len() > xmp_ns.len() {
-            let xmp_bytes = &seg.data[xmp_ns.len()..];
-            if let Ok(xmp) = std::str::from_utf8(xmp_bytes) {
-                return Some(xmp.to_string());
-            }
-        }
-    }
-
-    None
+/// Borrow the first nonempty UTF-8 XMP packet from a JPEG's APP1 markers.
+fn first_xmp(jpeg: &[u8]) -> Option<&str> {
+    let namespace = b"http://ns.adobe.com/xap/1.0/\0";
+    zenjpeg::container::marker::iter(jpeg)
+        .filter(|span| span.kind == zenjpeg::container::marker::MarkerKind::App(1))
+        .filter_map(|span| span.payload.strip_prefix(namespace))
+        .filter(|packet| !packet.is_empty())
+        .find_map(|packet| std::str::from_utf8(packet).ok())
 }
 
 /// Bytes per pixel for an [`HdrOutputFormat`] output buffer.
@@ -808,80 +780,35 @@ fn decode_jpeg_to_rgb(
     .map_err(map_convert_error)
 }
 
-/// Decode a grayscale JPEG and return (width, height, packed bytes).
-///
-/// Used by [`Decoder::decode_gainmap`] to lift the decoded codestream into a
-/// [`GainMap`] without wrapping the byte buffer in a [`PixelBuffer`] (gain
-/// map bytes are log2-quantized gain, not color samples).
-/// Decode a gain-map JPEG to its exact luma plane (Gray output).
-///
-/// The fast path for single-channel maps. Can fail for some color
-/// encodings ("unsupported color conversion", #27) — callers fall back
-/// to [`decode_jpeg_to_rgb_bytes`].
-fn decode_jpeg_to_grayscale_bytes(
+/// Decode gain-map sample codes into a tightly packed Gray or RGB buffer.
+fn decode_gainmap_bytes(
     jpeg_data: &[u8],
+    format: zenjpeg::decoder::PixelFormat,
     limits: Option<&ResourceLimits>,
     stop: impl Stop,
 ) -> Result<(u32, u32, Vec<u8>)> {
-    use zenjpeg::decoder::PixelFormat as JpegPixelFormat;
+    let bytes_per_pixel = format.bytes_per_pixel();
     stop.check().map_err(|r| at!(Error::Stopped(r)))?;
     if let Some(lim) = limits {
-        precheck_jpeg_header(jpeg_data, lim, 1)?;
+        precheck_jpeg_header(jpeg_data, lim, bytes_per_pixel as u64)?;
     }
-    let decoded = jpeg_decoder_with_limits(JpegPixelFormat::Gray, limits)
+    let decoded = jpeg_decoder_with_limits(format, limits)
         .decode(jpeg_data, stop)
         .map_err(map_jpeg_decode_error)?;
-
-    let width = decoded.width();
-    let height = decoded.height();
+    let (width, height) = (decoded.width(), decoded.height());
     if let Some(lim) = limits {
-        lim.check_output(width, height, 1)?;
+        lim.check_output(width, height, bytes_per_pixel as u64)?;
     }
+    let actual = decoded.bytes_per_pixel();
     let pixels = decoded
-        .pixels_u8()
+        .into_pixels_u8()
         .ok_or_else(|| at!(Error::DecodeError("No pixel data in decoded JPEG".into())))?;
-    match decoded.bytes_per_pixel() {
-        1 => Ok((width, height, pixels.to_vec())),
-        bpp => Err(at!(Error::DecodeError(format!(
-            "Unsupported bytes per pixel for grayscale gain-map decode: {bpp}"
-        )))),
+    if actual != bytes_per_pixel {
+        return Err(at!(Error::DecodeError(format!(
+            "Unsupported bytes per pixel for gain-map decode: {actual}"
+        ))));
     }
-}
-
-/// Decode a gain-map JPEG to tight interleaved RGB8 bytes.
-///
-/// Used for per-channel (multi-channel) maps and as the fallback when
-/// Gray output is unavailable: RGB output is universally supported
-/// (grayscale codestreams expand to identical channels), and per-channel
-/// maps must not be flattened to luma (#27).
-fn decode_jpeg_to_rgb_bytes(
-    jpeg_data: &[u8],
-    limits: Option<&ResourceLimits>,
-    stop: impl Stop,
-) -> Result<(u32, u32, Vec<u8>)> {
-    use zenjpeg::decoder::PixelFormat as JpegPixelFormat;
-    stop.check().map_err(|r| at!(Error::Stopped(r)))?;
-    if let Some(lim) = limits {
-        precheck_jpeg_header(jpeg_data, lim, 3)?;
-    }
-    let decoded = jpeg_decoder_with_limits(JpegPixelFormat::Rgb, limits)
-        .decode(jpeg_data, stop)
-        .map_err(map_jpeg_decode_error)?;
-
-    let width = decoded.width();
-    let height = decoded.height();
-    if let Some(lim) = limits {
-        lim.check_output(width, height, 3)?;
-    }
-    let pixels = decoded
-        .pixels_u8()
-        .ok_or_else(|| at!(Error::DecodeError("No pixel data in decoded JPEG".into())))?;
-    match decoded.bytes_per_pixel() {
-        3 => Ok((width, height, pixels.to_vec())),
-        bpp => Err(at!(Error::DecodeError(format!(
-            "Unsupported bytes per pixel for RGB gain-map decode: {bpp}"
-        )))),
-    }
+    Ok((width, height, pixels))
 }
 
 #[cfg(test)]
@@ -959,9 +886,8 @@ mod tests {
     }
 
     #[test]
-    fn test_find_xmp_in_segments_none() {
-        let segments: Vec<AppSegment> = vec![];
-        assert!(find_xmp_in_segments(&segments).is_none());
+    fn test_first_xmp_none() {
+        assert!(first_xmp(&[0xff, 0xd8, 0xff, 0xd9]).is_none());
     }
 
     #[test]
@@ -1015,22 +941,17 @@ mod tests {
     }
 
     #[test]
-    fn test_find_xmp_in_segments_with_non_xmp() {
-        // APP1 segment that does NOT start with the XMP namespace (e.g., EXIF)
-        let segments = vec![AppSegment {
-            marker_num: 1,
-            data: b"Exif\0\0some_exif_data_here".to_vec(),
-            offset: 0,
-        }];
-        assert!(find_xmp_in_segments(&segments).is_none());
-
-        // APP1 with arbitrary data (not XMP, not EXIF)
-        let segments = vec![AppSegment {
-            marker_num: 1,
-            data: b"SomeRandomPrefix\0and_data".to_vec(),
-            offset: 0,
-        }];
-        assert!(find_xmp_in_segments(&segments).is_none());
+    fn test_first_xmp_with_non_xmp() {
+        for payload in [
+            b"Exif\0\0some_exif_data_here".as_slice(),
+            b"SomeRandomPrefix\0and_data",
+        ] {
+            let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+            jpeg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+            jpeg.extend_from_slice(payload);
+            jpeg.extend_from_slice(&[0xff, 0xd9]);
+            assert!(first_xmp(&jpeg).is_none());
+        }
     }
 
     #[test]
@@ -1101,24 +1022,17 @@ mod tests {
     }
 
     #[test]
-    fn test_find_xmp_in_segments_with_xmp() {
-        let xmp_ns = b"http://ns.adobe.com/xap/1.0/\0";
-        let xmp_xml = b"<x:xmpmeta><rdf:RDF><rdf:Description/></rdf:RDF></x:xmpmeta>";
-
-        let mut segment_data = Vec::new();
-        segment_data.extend_from_slice(xmp_ns);
-        segment_data.extend_from_slice(xmp_xml);
-
-        let segments = vec![AppSegment {
-            marker_num: 1,
-            data: segment_data,
-            offset: 10,
-        }];
-
-        let result = find_xmp_in_segments(&segments);
+    fn test_first_xmp_with_xmp() {
+        let xml = "<x:xmpmeta><rdf:RDF><rdf:Description/></rdf:RDF></x:xmpmeta>";
+        let mut jpeg = vec![0xff, 0xd8];
+        jpeg.extend_from_slice(&zenjpeg::container::create_xmp_app1_marker(xml));
+        jpeg.extend_from_slice(&zenjpeg::container::create_xmp_app1_marker("<next/>"));
+        jpeg.extend_from_slice(&[0xff, 0xd9]);
+        let result = first_xmp(&jpeg);
         assert!(result.is_some());
         let xmp_str = result.unwrap();
         assert!(xmp_str.contains("<x:xmpmeta>"));
         assert!(xmp_str.contains("<rdf:RDF>"));
+        assert_eq!(xmp_str, xml);
     }
 }
