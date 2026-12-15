@@ -424,7 +424,6 @@ dependencies = [
  "bytemuck",
  "enough",
  "imgref",
- "moxcms",
  "rgb",
  "thiserror",
  "ultrahdr-core",
@@ -533,9 +532,9 @@ dependencies = [
 
 [[package]]
 name = "zenpixels-convert"
-version = "0.6.1"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba6cb037b9ac2b1813d3e389d001555d8b76255957ebfb83c87479e319e1ef69"
+checksum = "9826ecf998abea685c9a6a7d75eb25d23704bbc54ea6ca7745c7239569ece06f"
 dependencies = [
  "archmage",
  "bytemuck",

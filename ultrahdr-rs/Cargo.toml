@@ -33,12 +33,6 @@ zenmeta = { version = "0.1.0", default-features = false, features = ["xmp", "gai
 # Core gain map math and metadata
 ultrahdr-core = { workspace = true }
 
-# Color management — ONLY retained for `jpeg::get_icc_profile_for_gamut(Bt709)`
-# because zenpixels-convert 0.6.1 returns `SynthesizedIcc::NotNeeded` for sRGB
-# (`Cicp::SRGB`) and does not yet export an sRGB ICC profile byte slice.
-# All runtime pixel/ICC transforms use `zenpixels-convert` (`cms-lcms`).
-moxcms = { workspace = true }
-
 # Image buffer abstractions
 imgref = { workspace = true }
 rgb = { workspace = true }
@@ -144,7 +138,7 @@ workspace = true
 workspace = true
 
 [dependencies.zenpixels-convert]
-version = ">=0.6.1, <0.7.0"
+version = ">=0.6.2, <0.7.0"
 default-features = false
 features = ["cms-lcms", "icc-db"]
 

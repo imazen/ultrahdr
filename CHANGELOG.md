@@ -309,9 +309,8 @@ an existing GitHub release uses the 0.4.1 tag for the July 2026 snapshot.
   `zenpixels-convert` (`RowPlan`/`PixelPlan`), fixing `decode_full_sdr`'s
   missing BT.2020 working-gamut conversion and eliminating hand-rolled
   `RGB↔RGBA`, `Gray→RGBA`, `RGB→Gray`, and `Bt2446A` pixel loops.
-  `get_icc_profile_for_gamut` uses `zenpixels-convert` (`icc-db`) for Display P3
-  and BT.2020/sRGB profiles (retaining `moxcms` solely for `Bt709`/sRGB until
-  `zenpixels-convert` exports an sRGB ICC profile byte slice).
+  `get_icc_profile_for_gamut` embeds explicit sRGB, Display P3, and BT.2020/sRGB
+  profiles from `zenpixels-convert` 0.6.2 and drops the direct `moxcms` dependency.
 - Bidirectional `libultrahdr` (`ultrahdr_app`) parity tests for `RGBA1010102`
   PQ/HLG and `P010` PQ/HLG, plus compiling `examples/format_conversions.rs`.
 

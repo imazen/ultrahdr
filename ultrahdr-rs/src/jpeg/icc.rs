@@ -1,6 +1,5 @@
 //! ICC profile handling for JPEG images.
 
-use moxcms::ColorProfile;
 use ultrahdr_core::ColorPrimaries;
 use zenpixels::Cicp;
 use zenpixels_convert::icc_profiles::SynthesizedIcc;
@@ -97,37 +96,25 @@ pub fn extract_icc_profile(data: &[u8]) -> Option<Vec<u8>> {
 
 /// Get the appropriate ICC profile bytes for a color gamut.
 ///
-/// Uses `zenpixels-convert` (`icc_profiles::SynthesizedIcc`) for Display P3
-/// and BT.2020 (exact H.273 D50 colorants with sRGB transfer matching the
-/// 8-bit SDR base JPEG). Falls back to `moxcms::ColorProfile::new_srgb()` for
-/// `ColorPrimaries::Bt709` only because `zenpixels-convert 0.6.1` returns
-/// `SynthesizedIcc::NotNeeded` for `Cicp::SRGB` and does not yet export an
-/// explicit sRGB ICC profile byte slice.
+/// Embeds an explicit RGB profile with the sRGB transfer used by the SDR base JPEG.
 pub fn get_icc_profile_for_gamut(gamut: ColorPrimaries) -> Vec<u8> {
-    match gamut {
-        ColorPrimaries::DisplayP3 => match SynthesizedIcc::for_cicp(Cicp::DISPLAY_P3) {
-            SynthesizedIcc::Profile(bytes) => bytes.into_owned(),
-            other => {
-                unreachable!("zenpixels-convert always bundles Display P3 ICC, got {other:?}")
-            }
-        },
-        ColorPrimaries::Bt2020 => match SynthesizedIcc::for_cicp(Cicp::new(9, 13, 0, true)) {
-            SynthesizedIcc::Profile(bytes) => bytes.into_owned(),
-            other => unreachable!(
-                "zenpixels-convert (`icc-db`) always bundles BT.2020/sRGB ICC, got {other:?}"
-            ),
-        },
-        // ColorPrimaries::Bt709 (sRGB) and non-exhaustive fallback:
-        // upstream gap in zenpixels-convert 0.6.1 (no exported sRGB ICC bytes).
-        _ => ColorProfile::new_srgb()
-            .encode()
-            .expect("moxcms profile encoding should never fail for sRGB"),
+    let cicp = match gamut {
+        ColorPrimaries::DisplayP3 => Cicp::DISPLAY_P3,
+        ColorPrimaries::Bt2020 => Cicp::new(9, 13, 0, true),
+        _ => Cicp::SRGB,
+    };
+    match SynthesizedIcc::for_cicp_explicit(cicp) {
+        SynthesizedIcc::Profile(bytes) => bytes.into_owned(),
+        other => {
+            unreachable!("zenpixels-convert (`icc-db`) always bundles {cicp} ICC, got {other:?}")
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zenpixels::CicpTag;
 
     #[test]
     fn test_create_icc_markers_small() {
@@ -173,10 +160,13 @@ mod tests {
     #[test]
     fn test_get_icc_profile_srgb() {
         let profile_bytes = get_icc_profile_for_gamut(ColorPrimaries::Bt709);
-        // moxcms generates valid ICC profiles — verify basic structure
         assert!(profile_bytes.len() > 128, "ICC profile too short");
         // ICC signature at offset 36: 'acsp'
         assert_eq!(&profile_bytes[36..40], b"acsp");
+        assert_eq!(
+            CicpTag::from_icc(&profile_bytes).map(CicpTag::cicp),
+            Some(Cicp::SRGB)
+        );
     }
 
     #[test]
@@ -184,18 +174,21 @@ mod tests {
         let profile_bytes = get_icc_profile_for_gamut(ColorPrimaries::DisplayP3);
         assert!(profile_bytes.len() > 128);
         assert_eq!(&profile_bytes[36..40], b"acsp");
-        // Should be parseable by moxcms
-        let parsed = ColorProfile::new_from_slice(&profile_bytes);
-        assert!(parsed.is_ok(), "P3 profile should be valid ICC");
+        assert_eq!(
+            CicpTag::from_icc(&profile_bytes).map(CicpTag::cicp),
+            Some(Cicp::DISPLAY_P3)
+        );
     }
 
     #[test]
-    fn test_get_icc_profile_bt2100() {
+    fn test_get_icc_profile_bt2020() {
         let profile_bytes = get_icc_profile_for_gamut(ColorPrimaries::Bt2020);
         assert!(profile_bytes.len() > 128);
         assert_eq!(&profile_bytes[36..40], b"acsp");
-        let parsed = ColorProfile::new_from_slice(&profile_bytes);
-        assert!(parsed.is_ok(), "BT.2020 profile should be valid ICC");
+        assert_eq!(
+            CicpTag::from_icc(&profile_bytes).map(CicpTag::cicp),
+            Some(Cicp::new(9, 13, 0, true))
+        );
     }
 
     #[test]
