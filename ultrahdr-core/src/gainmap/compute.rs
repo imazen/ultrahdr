@@ -1105,7 +1105,14 @@ mod tests {
             expected[channel] =
                 ((((stops - lo) / (hi - lo)).clamp(0.0, 1.0)).powf(1.75) * 255.0).round() as u8;
         }
-        assert!(gainmap.data.chunks_exact(3).all(|rgb| rgb == expected));
+        assert!(
+            gainmap
+                .data
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|rgb| *rgb == expected)
+        );
     }
 
     #[test]
