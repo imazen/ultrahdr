@@ -69,6 +69,11 @@ use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 use whereat::at;
+use zenpixels_convert::ConvertError;
+use zenpixels_convert::gainmap::{GainMapApplier, GainMapLayer};
+
+use super::apply::{gain_map_layer, gain_map_row, reconstruction_applier};
+use crate::convert::{map_err, try_rgba_f32_row};
 
 use crate::color::gamut::rgb_to_luminance;
 use crate::types::{ColorPrimaries, Error, GainMap, GainMapMetadata, Result};
@@ -101,26 +106,74 @@ use super::compute::GainMapConfig;
 /// - Per batch: `width × batch_rows × 16` bytes (RGBA f32)
 /// **Deprecated API surface** — slated for removal in 0.5.0.
 ///
-/// No known external callers. The per-row kernels this type wraps
-/// (`sample_gainmap_row_lut`, `apply_gain_row_presampled`) are the
-/// reusable surface; this state machine is Ultra-HDR-specific glue
-/// that doesn't compose cleanly with zenjpeg's streaming model.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct RowDecoder {
     gainmap: GainMap,
     width: u32,
     height: u32,
-    lut: Option<super::apply::GainMapLut>,
-    shepards: Option<super::apply::ShepardsLut>,
-    base_offset: [f32; 3],
-    alternate_offset: [f32; 3],
+    renderer: LinearRowRenderer,
     current_row: u32,
     gamut: ColorPrimaries,
-    // Row-reusable scratch buffers
-    sdr_row: Vec<[f32; 3]>,
-    gains_row: Vec<[f32; 3]>,
-    hdr_row: Vec<[f32; 3]>,
+}
+
+/// Shared adapter for the legacy RGB and RGBA row entry points.
+#[derive(Debug)]
+struct LinearRowRenderer {
+    applier: GainMapApplier,
+    rgba_scratch: Vec<[f32; 4]>,
+}
+
+impl LinearRowRenderer {
+    fn new(
+        width: u32,
+        height: u32,
+        gamut: ColorPrimaries,
+        map: GainMapLayer,
+        metadata: &GainMapMetadata,
+        display_boost: f32,
+    ) -> Result<Self> {
+        use crate::types::{PixelFormat, TransferFunction, descriptor_for};
+        let format = descriptor_for(PixelFormat::RGBAF32, gamut, TransferFunction::Linear)
+            .with_diffuse_white(zenpixels::DiffuseWhite::BT2408);
+        let applier = reconstruction_applier(
+            GainMapLayer::new(format, width, height),
+            map,
+            metadata,
+            display_boost,
+            None,
+        )?;
+        Ok(Self {
+            applier,
+            rgba_scratch: try_rgba_f32_row(width)?,
+        })
+    }
+
+    fn render<'a>(
+        &mut self,
+        y: u32,
+        input: &[f32],
+        channels: usize,
+        fetch_map_row: impl FnMut(u32) -> core::result::Result<&'a [u8], whereat::At<ConvertError>>,
+        output: &mut [f32],
+    ) -> Result<()> {
+        let rgba = if channels == 4 {
+            input
+        } else {
+            for (dst, &[r, g, b]) in self.rgba_scratch.iter_mut().zip(input.as_chunks::<3>().0) {
+                *dst = [r, g, b, 1.0];
+            }
+            bytemuck::cast_slice(&self.rgba_scratch)
+        };
+        self.applier
+            .apply_row_with_provider(
+                y,
+                bytemuck::cast_slice(rgba),
+                fetch_map_row,
+                bytemuck::cast_slice_mut(output),
+            )
+            .map_err(|e| map_err(e, None))
+    }
 }
 
 impl RowDecoder {
@@ -144,35 +197,21 @@ impl RowDecoder {
         crate::types::validate_ultrahdr_dimensions(width, height)?;
         gainmap.validate()?;
         crate::types::validate_gainmap_magnitude(&metadata)?;
-        let weight = super::apply::calculate_weight(display_boost, &metadata);
-        let lut = (weight != 0.0).then(|| super::apply::GainMapLut::new(&metadata, weight));
-        let shepards =
-            super::apply::ShepardsLut::try_new(width, height, gainmap.width, gainmap.height);
-        let base_offset = [
-            metadata.channel(0).base_offset().to_f32(),
-            metadata.channel(1).base_offset().to_f32(),
-            metadata.channel(2).base_offset().to_f32(),
-        ];
-        let alternate_offset = [
-            metadata.channel(0).alternate_offset().to_f32(),
-            metadata.channel(1).alternate_offset().to_f32(),
-            metadata.channel(2).alternate_offset().to_f32(),
-        ];
-        let row_pixels = width as usize;
-
+        let renderer = LinearRowRenderer::new(
+            width,
+            height,
+            gamut,
+            gain_map_layer(gainmap.width, gainmap.height, gainmap.channels),
+            &metadata,
+            display_boost,
+        )?;
         Ok(Self {
             gainmap,
             width,
             height,
-            lut,
-            shepards,
-            base_offset,
-            alternate_offset,
+            renderer,
             current_row: 0,
             gamut,
-            sdr_row: vec![[0.0; 3]; row_pixels],
-            gains_row: vec![[0.0; 3]; row_pixels],
-            hdr_row: vec![[0.0; 3]; row_pixels],
         })
     }
 
@@ -225,65 +264,18 @@ impl RowDecoder {
 
         let output_stride = self.width as usize * 4; // RGBA
         let mut output = vec![0.0f32; output_stride * actual_rows as usize];
-        let row_pixels = self.width as usize;
-
-        for row_offset in 0..actual_rows {
-            let y = self.current_row + row_offset;
-            let input_start = row_offset as usize * input_stride;
-            let output_start = row_offset as usize * output_stride;
-
-            // Copy linear SDR rgb into [[f32; 3]; width] scratch buffer.
-            for (x, dst) in self.sdr_row.iter_mut().enumerate() {
-                let in_idx = input_start + x * channels;
-                *dst = [
-                    sdr_linear[in_idx],
-                    sdr_linear[in_idx + 1],
-                    sdr_linear[in_idx + 2],
-                ];
-            }
-
-            let rendered = if let Some(lut) = &self.lut {
-                // Sample per-channel gains for this row (Shepard's IDW + LUT).
-                super::apply::sample_gainmap_row_lut(
-                    &self.gainmap,
-                    lut,
-                    self.shepards.as_ref(),
-                    y,
-                    self.width,
-                    self.height,
-                    &mut self.gains_row,
-                );
-
-                // Apply ISO 21496-1 gain formula.
-                super::apply_simd::apply_gain_row_presampled(
-                    &self.sdr_row,
-                    &self.gains_row,
-                    self.base_offset,
-                    self.alternate_offset,
-                    &mut self.hdr_row,
-                );
-
-                &self.hdr_row
-            } else {
-                &self.sdr_row
-            };
-
-            for (x, (rgb, out)) in rendered[..row_pixels]
-                .iter()
-                .zip(
-                    output[output_start..output_start + output_stride]
-                        .as_chunks_mut::<4>()
-                        .0,
-                )
-                .enumerate()
-            {
-                let alpha = if channels == 4 {
-                    sdr_linear[input_start + x * channels + 3]
-                } else {
-                    1.0
-                };
-                *out = [rgb[0], rgb[1], rgb[2], alpha];
-            }
+        for (i, (input, out)) in sdr_linear
+            .chunks_exact(input_stride)
+            .zip(output.chunks_exact_mut(output_stride))
+            .enumerate()
+        {
+            self.renderer.render(
+                self.current_row + i as u32,
+                input,
+                channels,
+                |row| Ok(gain_map_row(&self.gainmap, row)),
+                out,
+            )?;
         }
 
         self.current_row += actual_rows;
@@ -318,6 +310,7 @@ impl RowDecoder {
     /// Reset for reprocessing.
     pub fn reset(&mut self) {
         self.current_row = 0;
+        self.renderer.applier.reset_cache();
     }
 }
 
@@ -348,17 +341,11 @@ pub struct StreamDecoder {
     gm_width: u32,
     gm_height: u32,
     gm_channels: u8,
-    lut: Option<super::apply::GainMapLut>,
-    base_offset: [f32; 3],
-    alternate_offset: [f32; 3],
+    renderer: LinearRowRenderer,
     current_sdr_row: u32,
     current_gm_row: u32,
     gamut: ColorPrimaries,
     gm_buffer: GainMapRingBuffer,
-    // Row-reusable scratch buffers
-    sdr_row: Vec<[f32; 3]>,
-    gains_row: Vec<[f32; 3]>,
-    hdr_row: Vec<[f32; 3]>,
 }
 
 /// Ring buffer for gainmap rows during streaming decode.
@@ -436,37 +423,25 @@ impl StreamDecoder {
                 "gainmap channels must be 1 or 3, got {gm_channels}"
             ))));
         }
-        let weight = super::apply::calculate_weight(display_boost, &metadata);
-        let lut = (weight != 0.0).then(|| super::apply::GainMapLut::new(&metadata, weight));
-        let base_offset = [
-            metadata.channel(0).base_offset().to_f32(),
-            metadata.channel(1).base_offset().to_f32(),
-            metadata.channel(2).base_offset().to_f32(),
-        ];
-        let alternate_offset = [
-            metadata.channel(0).alternate_offset().to_f32(),
-            metadata.channel(1).alternate_offset().to_f32(),
-            metadata.channel(2).alternate_offset().to_f32(),
-        ];
-        let gm_buffer = GainMapRingBuffer::new(gm_width, gm_channels, 16);
-        let row_pixels = sdr_width as usize;
-
+        let renderer = LinearRowRenderer::new(
+            sdr_width,
+            sdr_height,
+            gamut,
+            gain_map_layer(gm_width, gm_height, gm_channels),
+            &metadata,
+            display_boost,
+        )?;
         Ok(Self {
             sdr_width,
             sdr_height,
             gm_width,
             gm_height,
             gm_channels,
-            lut,
-            base_offset,
-            alternate_offset,
+            renderer,
             current_sdr_row: 0,
             current_gm_row: 0,
             gamut,
-            gm_buffer,
-            sdr_row: vec![[0.0; 3]; row_pixels],
-            gains_row: vec![[0.0; 3]; row_pixels],
-            hdr_row: vec![[0.0; 3]; row_pixels],
+            gm_buffer: GainMapRingBuffer::new(gm_width, gm_channels, 16),
         })
     }
 
@@ -514,7 +489,7 @@ impl StreamDecoder {
         if self.current_sdr_row >= self.sdr_height {
             return false;
         }
-        if num_sdr_rows == 0 || self.lut.is_none() {
+        if num_sdr_rows == 0 || self.renderer.applier.is_zero_weight() {
             return true;
         }
         debug_assert!(self.sdr_height > 0 && self.gm_height > 0);
@@ -524,10 +499,15 @@ impl StreamDecoder {
             .saturating_add(num_sdr_rows)
             .saturating_sub(1)
             .min(self.sdr_height - 1);
-        let gm_y_last = (last_sdr_row as f32 / self.sdr_height as f32) * self.gm_height as f32;
-        let gm_y1_needed = (gm_y_last.ceil() as u32).min(self.gm_height - 1);
-
-        self.current_gm_row > gm_y1_needed || self.gm_buffer.contains(gm_y1_needed)
+        let scale = self.sdr_height as f32 / self.gm_height as f32;
+        let first = (self.current_sdr_row as f32 / scale) as u32;
+        let last = (last_sdr_row as f32 / scale) as u32;
+        let last = if self.sdr_width == self.gm_width && self.sdr_height == self.gm_height {
+            last
+        } else {
+            (last + 1).min(self.gm_height - 1)
+        };
+        self.gm_buffer.contains(first) && self.gm_buffer.contains(last)
     }
 
     /// Process SDR rows (linear f32 RGB) and return HDR output (linear f32 RGBA).
@@ -573,83 +553,26 @@ impl StreamDecoder {
 
         let output_stride = self.sdr_width as usize * 4;
         let mut output = vec![0.0f32; output_stride * actual_rows as usize];
-        let row_pixels = self.sdr_width as usize;
-
-        for row_offset in 0..actual_rows {
-            let y = self.current_sdr_row + row_offset;
-            let input_start = row_offset as usize * input_stride;
-            let output_start = row_offset as usize * output_stride;
-
-            // Copy linear SDR rgb into [[f32; 3]; width] scratch.
-            for (x, dst) in self.sdr_row.iter_mut().enumerate() {
-                let in_idx = input_start + x * channels;
-                *dst = [
-                    sdr_linear[in_idx],
-                    sdr_linear[in_idx + 1],
-                    sdr_linear[in_idx + 2],
-                ];
-            }
-
-            let rendered = if let Some(lut) = &self.lut {
-                // Sample per-channel gains for this row via ring-buffer bilinear + LUT.
-                sample_gainmap_row_ring(
-                    &self.gm_buffer,
-                    lut,
-                    self.gm_channels,
-                    y,
-                    self.sdr_width,
-                    self.sdr_height,
-                    self.gm_width,
-                    self.gm_height,
-                    &mut self.gains_row,
-                );
-
-                // Apply ISO 21496-1 gain formula using the shared row kernel.
-                super::apply_simd::apply_gain_row_presampled(
-                    &self.sdr_row,
-                    &self.gains_row,
-                    self.base_offset,
-                    self.alternate_offset,
-                    &mut self.hdr_row,
-                );
-
-                &self.hdr_row
-            } else {
-                &self.sdr_row
-            };
-
-            for (x, (rgb, out)) in rendered[..row_pixels]
-                .iter()
-                .zip(
-                    output[output_start..output_start + output_stride]
-                        .as_chunks_mut::<4>()
-                        .0,
-                )
-                .enumerate()
-            {
-                let alpha = if channels == 4 {
-                    sdr_linear[input_start + x * channels + 3]
-                } else {
-                    1.0
-                };
-                *out = [rgb[0], rgb[1], rgb[2], alpha];
-            }
+        for (i, (input, out)) in sdr_linear
+            .chunks_exact(input_stride)
+            .zip(output.chunks_exact_mut(output_stride))
+            .enumerate()
+        {
+            self.renderer.render(
+                self.current_sdr_row + i as u32,
+                input,
+                channels,
+                |row| {
+                    self.gm_buffer
+                        .get(row)
+                        .ok_or_else(|| at!(ConvertError::DimensionMismatch))
+                },
+                out,
+            )?;
         }
 
         self.current_sdr_row += actual_rows;
         Ok(output)
-    }
-
-    #[inline]
-    fn sample_row_gray(row: Option<&[u8]>, x: u32) -> f32 {
-        row.and_then(|r| r.get(x as usize).copied()).unwrap_or(128) as f32 / 255.0
-    }
-
-    #[inline]
-    fn sample_row_rgb(row: Option<&[u8]>, x: u32, c: usize) -> f32 {
-        row.and_then(|r| r.get(x as usize * 3 + c).copied())
-            .unwrap_or(128) as f32
-            / 255.0
     }
 
     /// Get remaining SDR rows to process.
@@ -1326,68 +1249,6 @@ impl StreamEncoder {
 // ============================================================================
 // Helper Functions
 // ============================================================================
-
-/// Sample one row of per-channel gains from a gain-map ring buffer.
-///
-/// Mirrors `super::apply::sample_gainmap_row_lut` but sources bytes from a
-/// `GainMapRingBuffer` instead of an owned `GainMap`. Bilinear-interpolates
-/// byte values across the two nearest gain-map rows, then looks up each
-/// byte in `GainMapLut` once.
-#[allow(clippy::too_many_arguments)]
-fn sample_gainmap_row_ring(
-    gm_buffer: &GainMapRingBuffer,
-    lut: &super::apply::GainMapLut,
-    gm_channels: u8,
-    y: u32,
-    sdr_width: u32,
-    sdr_height: u32,
-    gm_width: u32,
-    gm_height: u32,
-    out: &mut [[f32; 3]],
-) {
-    debug_assert_eq!(out.len(), sdr_width as usize);
-    let gm_y = (y as f32 / sdr_height as f32) * gm_height as f32;
-    let y0 = (gm_y.floor() as u32).min(gm_height - 1);
-    let y1 = (y0 + 1).min(gm_height - 1);
-    let fy = gm_y - gm_y.floor();
-    let row0 = gm_buffer.get(y0);
-    let row1 = gm_buffer.get(y1);
-
-    for (x, gain_out) in out.iter_mut().enumerate() {
-        let gm_x = (x as f32 / sdr_width as f32) * gm_width as f32;
-        let x0 = (gm_x.floor() as u32).min(gm_width - 1);
-        let x1 = (x0 + 1).min(gm_width - 1);
-        let fx = gm_x - gm_x.floor();
-
-        if gm_channels == 1 {
-            let v00 = StreamDecoder::sample_row_gray(row0, x0);
-            let v10 = StreamDecoder::sample_row_gray(row0, x1);
-            let v01 = StreamDecoder::sample_row_gray(row1, x0);
-            let v11 = StreamDecoder::sample_row_gray(row1, x1);
-            let v = bilinear(v00, v10, v01, v11, fx, fy);
-            let byte = (v * 255.0).round().clamp(0.0, 255.0) as u8;
-            *gain_out = lut.lookup_luminance(byte);
-        } else {
-            for (c, dst) in gain_out.iter_mut().enumerate() {
-                let v00 = StreamDecoder::sample_row_rgb(row0, x0, c);
-                let v10 = StreamDecoder::sample_row_rgb(row0, x1, c);
-                let v01 = StreamDecoder::sample_row_rgb(row1, x0, c);
-                let v11 = StreamDecoder::sample_row_rgb(row1, x1, c);
-                let v = bilinear(v00, v10, v01, v11, fx, fy);
-                let byte = (v * 255.0).round().clamp(0.0, 255.0) as u8;
-                *dst = lut.lookup(byte, c);
-            }
-        }
-    }
-}
-
-/// Bilinear interpolation helper (used by `sample_gainmap_row_ring`).
-#[inline]
-fn bilinear(v00: f32, v10: f32, v01: f32, v11: f32, fx: f32, fy: f32) -> f32 {
-    let top = v00 * (1.0 - fx) + v10 * fx;
-    let bottom = v01 * (1.0 - fx) + v11 * fx;
-    top * (1.0 - fy) + bottom * fy
-}
 
 #[cfg(test)]
 mod tests {

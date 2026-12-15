@@ -11,9 +11,12 @@ use zenpixels::{
     Primaries as P, SignalRange as SR, Transfer as T, icc::IccIdentification,
 };
 use zenpixels_convert::{
-    AlphaPolicy, ConvertError, ConvertPlan, ConvertPolicy, GamutPolicy,
-    PlanarReconstructionOptions as PlanarOpts, RowPlan, StopOnly,
+    ConvertError, ConvertPlan, ConvertPolicy, PlanarReconstructionOptions as PlanarOpts, RowPlan,
+    StopOnly,
 };
+
+#[cfg(feature = "tonemap")]
+use zenpixels_convert::{AlphaPolicy, GamutPolicy};
 
 use crate::types::{ColorPrimaries, Error, PixelBuffer, PixelFormat, Result};
 
@@ -94,6 +97,7 @@ pub(crate) fn linear_reader(src: &ZenFmt) -> Result<(RowPlan, ColorPrimaries, A)
     Ok((plan, working_primaries(src.color()), dst.color().alpha()))
 }
 
+#[cfg(feature = "tonemap")]
 pub(crate) fn linear_writer(p: ColorPrimaries, a: A, dst: &ZenFmt) -> Result<RowPlan> {
     let cs = CS::rgb(p, T::Linear, SR::Full, a, dst.diffuse_white());
     let src = ZenFmt::new_const(PixelFormat::RGBAF32, cs);

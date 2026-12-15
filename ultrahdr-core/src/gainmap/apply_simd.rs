@@ -1,20 +1,7 @@
 //! Row-level gain map application kernels (scalar + SIMD).
 //!
-//! Two scalar kernels, both row-level:
-//!
-//! | Kernel | Gain input | Offsets | Used by |
-//! |---|---|---|---|
-//! | [`apply_gain_row_presampled`] | Pre-sampled `[f32; 3]` per pixel | base + alternate, per channel | `apply_gainmap`, streaming decoder |
-//! | [`apply_gain_row_scalar`] | Raw `u8` byte + 256-entry LUT | none — plain multiply | SIMD consistency tests |
-//!
-//! The presampled kernel is what the real decode path uses: the caller
-//! first runs bilinear interpolation + per-channel LUT lookup into an
-//! `[f32; 3]` buffer, then applies the full ISO 21496-1 formula:
-//! `hdr_i = (sdr_i + base_offset_i) * gain_i - alternate_offset_i`.
-//!
-//! The byte-input kernel is retained because it maps 1:1 onto the SIMD
-//! dispatch path below and is useful for same-resolution single-channel
-//! gain maps where bilinear interpolation is a no-op.
+//! Compatibility kernels for applying precomputed gains to linear RGB rows.
+//! The high-level reconstruction functions use zenpixels-convert's streaming applier.
 //!
 //! SIMD dispatch (`simd` feature): via `#[magetypes]` generics and `incant!`:
 //!
@@ -30,7 +17,7 @@
 /// For each pixel `i` and channel `c`:
 /// `output[i][c] = (sdr[i][c] + base_offset[c]) * gains[i][c] - alternate_offset[c]`.
 ///
-/// `gains` is already post-bilinear-interpolation and post-LUT per channel.
+/// `gains` holds the final per-channel linear multipliers.
 /// For single-channel gain maps, the caller broadcasts the same gain to
 /// `[g, g, g]` before calling.
 ///
