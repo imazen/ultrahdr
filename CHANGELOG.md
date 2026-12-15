@@ -28,6 +28,9 @@ All notable changes to the two crates and shared tooling are documented here.
 
 #### Fixed
 
+- Shepard gain-map reconstruction interpolates the encoded samples before
+  applying gain on odd-sized images. Batch, row, and streaming reconstruction
+  share the zenpixels-convert implementation (#42).
 - Computed gain-map metadata now describes the quantization grid actually used
   by the batch, row, and streaming encoders (#33). Affected files encoded by
   0.6.0 or earlier can render too dark. Re-encode from the original HDR source

@@ -274,20 +274,33 @@ fn odd_center_uses_shepard_lattice_and_ignores_stride_padding() {
     // For the center (2/3, 2/3) in gain-map coordinates, the inverse-distance
     // weights are proportional to 1/sqrt(8), 1/sqrt(5), 1/sqrt(5), 1/sqrt(2).
     let weights = [8.0f64, 5.0, 5.0, 2.0].map(|squared| 1.0 / squared.sqrt());
-    let gain = weights
+    let encoded = weights
         .into_iter()
-        .zip([1.0, 2.0, 4.0, 8.0])
-        .map(|(w, g)| w * g)
+        .zip([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0])
+        .map(|(w, sample)| w * sample)
         .sum::<f64>()
         / weights.into_iter().sum::<f64>();
+    let gain = (3.0 * encoded).exp2();
     let row = tight.as_view().row_as::<f32>(1).unwrap();
     for (i, input) in [0.25, 0.5, 0.75].into_iter().enumerate() {
-        // Two ULPs bound the f32 kernel's rounded weights, LUT and additions
-        // versus the independent f64 geometric reference.
+        // Two ULPs bound the kernel's rounding against the independent
+        // f64 reference, which interpolates before the gain curve.
         let expected = (input * gain) as f32;
         assert!(row[4 + i].to_bits().abs_diff(expected.to_bits()) <= 2);
     }
     assert_eq!(row[7], 0.5);
+
+    let mut row_decoder = RowDecoder::new(gm.clone(), meta.clone(), 3, 3, 8.0, PRIMARIES).unwrap();
+    let mut stream = StreamDecoder::new(meta, 3, 3, 2, 2, 1, 8.0, PRIMARIES).unwrap();
+    stream.push_gainmap_row(&gm.data[..2]).unwrap();
+    assert!(!stream.can_process(1));
+    stream.push_gainmap_row(&gm.data[2..]).unwrap();
+    for y in 0..3 {
+        let input = active[(y as usize) * 3..][..3].as_flattened();
+        let batch = tight.as_view().row_as::<f32>(y).unwrap();
+        assert_bits(&row_decoder.process_rgba_rows(input, 1).unwrap(), batch);
+        assert_bits(&stream.process_sdr_rgba_rows(input, 1).unwrap(), batch);
+    }
 }
 
 #[cfg(feature = "tonemap-bt2446a")]
@@ -359,4 +372,22 @@ fn exact_iso_headrooms_survive_equal_f64_projection() {
     assert_eq!(boost.log2(), 1.0 + 1.0 / 8_388_608.0);
     let expected = (f64::from(alt_den) / (f64::from(base_den) + f64::from(alt_den))) as f32;
     assert_eq!(calculate_weight(boost, &metadata), expected);
+    let base = [[0.5, 0.5, 0.5, 1.0]];
+    let mut gm = GainMap::new(1, 1).unwrap();
+    gm.data[0] = 255;
+    let expected = (0.5 + 1.0 / 64.0) * (2.0 * expected).exp2() - 1.0 / 64.0;
+    let output = apply_gainmap(
+        &linear_buffer(&base, 1, 1),
+        &gm,
+        &metadata,
+        boost,
+        HdrOutputFormat::LinearFloat,
+        Unstoppable,
+    )
+    .unwrap();
+    let actual = output.as_view().row_as::<f32>(0).unwrap()[0];
+    assert!(
+        actual.to_bits().abs_diff(expected.to_bits()) <= 2,
+        "gain-map reconstruction gave {actual}, expected {expected}"
+    );
 }

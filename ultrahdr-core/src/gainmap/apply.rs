@@ -10,13 +10,17 @@ use num_traits::Float;
 use alloc::boxed::Box;
 use alloc::vec;
 
-use crate::convert::{linear_reader, linear_writer, map_err, try_rgba_f32_row};
+use crate::convert::{linear_reader, map_err, try_rgba_f32_row};
 use crate::types::{
     Error, GainMap, GainMapMetadata, PixelBuffer, PixelFormat, PixelSlice, Result,
     TransferFunction, new_pixel_buffer, validate_gainmap_magnitude,
 };
 use enough::Stop;
 use whereat::at;
+use zenpixels::{AlphaMode, ColorSpace};
+use zenpixels_convert::gainmap::{
+    GainMapApplier, GainMapApplyConfig, GainMapLayer, GainMapResample,
+};
 
 /// Defense-in-depth clamp for an LUT-decoded gain multiplier.
 ///
@@ -41,7 +45,7 @@ fn clamp_gain_finite(gain: f32) -> f32 {
 ///
 /// This LUT eliminates expensive `powf()` and `exp()` calls per pixel by
 /// precomputing the mapping from 8-bit gain map values to linear gain multipliers.
-/// Provides ~10x speedup for `apply_gainmap`.
+/// For callers applying an 8-bit sample directly.
 #[derive(Debug)]
 pub struct GainMapLut {
     /// 256 entries per channel (R, G, B), mapping byte value to linear gain.
@@ -196,183 +200,124 @@ pub fn apply_gainmap_slice(
 
     let width = sdr.width();
     let height = sdr.height();
-    let (sdr_plan, sdr_primaries, sdr_alpha) = linear_reader(sdr.format())?;
-
-    // Calculate weight factor based on display capability
-    let weight = calculate_weight(display_boost, metadata);
-
-    // Create precomputed LUT for fast gain decoding
-    let lut = (weight != 0.0).then(|| GainMapLut::new(metadata, weight));
-
-    // Build the Shepard's weight table if image-to-gainmap ratio is integer
-    // (the common case — ISO 21496-1 maps are typically 1/2, 1/4, 1/8, 1/16).
-    // `None` means we fall back to per-pixel sqrt with row-hoisted constants.
-    let shepards = lut
-        .as_ref()
-        .and_then(|_| ShepardsLut::try_new(width, height, gainmap.width, gainmap.height));
-
-    // Create output image
-    let mut output = match output_format {
-        HdrOutputFormat::LinearFloat => new_pixel_buffer(
-            width,
-            height,
-            PixelFormat::RGBAF32,
-            sdr_primaries,
-            TransferFunction::Linear,
-        )?,
+    let (sdr_plan, sdr_primaries, _) = linear_reader(sdr.format())?;
+    let (layout, transfer) = match output_format {
+        HdrOutputFormat::LinearFloat => (PixelFormat::RGBAF32, TransferFunction::Linear),
         #[cfg(feature = "f16")]
-        HdrOutputFormat::LinearF16 => new_pixel_buffer(
-            width,
-            height,
-            PixelFormat::RGBAF16,
-            sdr_primaries,
-            TransferFunction::Linear,
-        )?,
-        HdrOutputFormat::Srgb8 => new_pixel_buffer(
-            width,
-            height,
-            PixelFormat::RGBA8,
-            sdr_primaries,
-            TransferFunction::Srgb,
-        )?,
+        HdrOutputFormat::LinearF16 => (PixelFormat::RGBAF16, TransferFunction::Linear),
+        HdrOutputFormat::Srgb8 => (PixelFormat::RGBA8, TransferFunction::Srgb),
     };
-
-    let out_plan = linear_writer(sdr_primaries, sdr_alpha, output.format())?;
-    let sdr_layout = sdr.format().layout();
-    let out_layout = output.format().layout();
-
-    // Row-reusable scratch buffers
-    let row_pixels = width as usize;
-    let mut sdr_rgba = try_rgba_f32_row(width)?;
-    let mut hdr_rgba = if lut.is_some() {
-        try_rgba_f32_row(width)?
-    } else {
-        alloc::vec::Vec::new()
-    };
-    let mut sdr_row = if lut.is_some() {
-        vec![[0.0f32; 3]; row_pixels]
-    } else {
-        alloc::vec::Vec::new()
-    };
-    let mut gains_row = if lut.is_some() {
-        vec![[0.0f32; 3]; row_pixels]
-    } else {
-        alloc::vec::Vec::new()
-    };
-    let mut hdr_row = if lut.is_some() {
-        vec![[0.0f32; 3]; row_pixels]
-    } else {
-        alloc::vec::Vec::new()
-    };
-
-    // Pre-broadcast metadata offsets into `[f32; 3]` arrays once per image.
-    let base_offset = [
-        metadata.channel(0).base_offset().to_f32(),
-        metadata.channel(1).base_offset().to_f32(),
-        metadata.channel(2).base_offset().to_f32(),
-    ];
-    let alternate_offset = [
-        metadata.channel(0).alternate_offset().to_f32(),
-        metadata.channel(1).alternate_offset().to_f32(),
-        metadata.channel(2).alternate_offset().to_f32(),
-    ];
-
-    let mut out_slice = output.as_view_mut();
-
-    // Process each row, checking for cancellation periodically
-    for y in 0..height {
-        // Check for cancellation once per row (not per pixel for performance)
-        stop.check().map_err(|r| at!(Error::Stopped(r)))?;
-
-        sdr_plan
-            .convert_row(sdr.row(y), bytemuck::cast_slice_mut(&mut sdr_rgba), width)
-            .map_err(|e| map_err(e, Some(sdr_layout)))?;
-        if let Some(lut) = &lut {
-            for (dst, src) in sdr_row.iter_mut().zip(sdr_rgba.iter()) {
-                *dst = [src[0], src[1], src[2]];
-            }
-            sample_gainmap_row_lut(
-                gainmap,
-                lut,
-                shepards.as_ref(),
-                y,
-                width,
-                height,
-                &mut gains_row,
-            );
-            super::apply_simd::apply_gain_row_presampled(
-                &sdr_row,
-                &gains_row,
-                base_offset,
-                alternate_offset,
-                &mut hdr_row,
-            );
-            for ((dst, rgb), src_a) in hdr_rgba.iter_mut().zip(hdr_row.iter()).zip(sdr_rgba.iter())
-            {
-                *dst = [rgb[0], rgb[1], rgb[2], src_a[3]];
-            }
-            out_plan
-                .convert_row(bytemuck::cast_slice(&hdr_rgba), out_slice.row_mut(y), width)
-                .map_err(|e| map_err(e, Some(out_layout)))?;
-        } else {
-            out_plan
-                .convert_row(bytemuck::cast_slice(&sdr_rgba), out_slice.row_mut(y), width)
-                .map_err(|e| map_err(e, Some(out_layout)))?;
-        }
-    }
-
-    drop(out_slice);
-
-    // Tag the reconstruction's absolute-luminance anchor. Gain-map HDR is
-    // reconstructed relative to SDR diffuse white = BT.2408 (203 cd/m²), so a
-    // relative-linear `1.0` maps to 203 nits. Carrying it on the buffer's
-    // `PixelFormat` lets a downstream PQ/HLG encode read the real anchor
-    // instead of assuming the default — every codec that reconstructs through
-    // `apply_gainmap` (heic/zenjpeg/zenavif/zenjxl) inherits this. Linear
-    // outputs only: the `Srgb8` path is gamma-encoded SDR, not relative-linear.
-    let is_linear = match output_format {
-        HdrOutputFormat::LinearFloat => true,
-        #[cfg(feature = "f16")]
-        HdrOutputFormat::LinearF16 => true,
-        HdrOutputFormat::Srgb8 => false,
-    };
-    if is_linear {
+    let mut output = new_pixel_buffer(width, height, layout, sdr_primaries, transfer)?;
+    if transfer == TransferFunction::Linear {
+        // Linear gain-map RGB is relative to BT.2408 SDR diffuse white (203 nits).
         let format = output
             .format()
             .clone()
             .with_diffuse_white(zenpixels::DiffuseWhite::BT2408);
-        output
+        output = output
             .relabel_format(format)
-            .map_err(|e| at!(Error::from(e)))
-    } else {
-        Ok(output)
+            .map_err(|e| at!(Error::from(e)))?;
     }
+
+    let linear_base = sdr_plan.destination_format();
+    let direct_base = sdr.format() == linear_base
+        || sdr.format()
+            == &crate::types::descriptor_for(
+                PixelFormat::RGBA8,
+                sdr_primaries,
+                TransferFunction::Srgb,
+            );
+    let base_format = if direct_base {
+        sdr.format()
+    } else {
+        linear_base
+    };
+    let destination =
+        (output_format != HdrOutputFormat::LinearFloat).then(|| output.format().clone());
+    let mut applier = reconstruction_applier(
+        GainMapLayer::new(base_format.clone(), width, height),
+        gain_map_layer(gainmap.width, gainmap.height, gainmap.channels),
+        metadata,
+        display_boost,
+        destination,
+    )?;
+    let mut base_row = (!direct_base)
+        .then(|| try_rgba_f32_row(width))
+        .transpose()?;
+    let mut out_slice = output.as_view_mut();
+    for y in 0..height {
+        stop.check().map_err(|r| at!(Error::Stopped(r)))?;
+        let mut base = sdr.row(y);
+        if let Some(row) = &mut base_row {
+            let buf = bytemuck::cast_slice_mut(row);
+            sdr_plan
+                .convert_row(base, buf, width)
+                .map_err(|e| map_err(e, Some(sdr.format().layout())))?;
+            base = buf;
+        }
+        applier
+            .apply_row_with_provider(
+                y,
+                base,
+                |row| Ok(gain_map_row(gainmap, row)),
+                out_slice.row_mut(y),
+            )
+            .map_err(|e| map_err(e, Some(sdr.format().layout())))?;
+    }
+    Ok(output)
 }
 
-/// Sample a full row of gains from the gain map (Shepard's IDW, LUT-accelerated).
-///
-/// `out.len()` must equal `img_width as usize`. Mono storage supplies the same
-/// sample code to each of the three metadata curves.
-///
-/// `shepards` MUST be `Some(_)` when `img_width % gainmap.width == 0` and
-/// `img_height % gainmap.height == 0`; the caller builds it once via
-/// [`ShepardsLut::try_new`] and passes it to every row. When `None`, the
-/// per-pixel sqrt fallback runs (still computes weights once per pixel and
-/// shares them across channels).
-pub(crate) fn sample_gainmap_row_lut(
-    gainmap: &GainMap,
-    lut: &GainMapLut,
-    shepards: Option<&ShepardsLut>,
-    y: u32,
-    img_width: u32,
-    img_height: u32,
-    out: &mut [[f32; 3]],
-) {
-    debug_assert_eq!(out.len(), img_width as usize);
-    match shepards {
-        Some(shep) => sample_row_lut_int(gainmap, lut, shep, y, out),
-        None => sample_row_lut_float(gainmap, lut, y, img_width, img_height, out),
-    }
+pub(super) fn gain_map_layer(width: u32, height: u32, channels: u8) -> GainMapLayer {
+    let layout = if channels == 1 {
+        PixelFormat::GRAY8
+    } else {
+        PixelFormat::RGB8
+    };
+    GainMapLayer::new(
+        zenpixels::PixelFormat::new_const(layout, ColorSpace::untagged(channels, AlphaMode::None)),
+        width,
+        height,
+    )
+}
+
+pub(super) fn gain_map_row(map: &GainMap, row: u32) -> &[u8] {
+    let stride = map.width as usize * usize::from(map.channels);
+    let start = row as usize * stride;
+    &map.data[start..start + stride]
+}
+
+pub(super) fn reconstruction_applier(
+    base: GainMapLayer,
+    map: GainMapLayer,
+    metadata: &GainMapMetadata,
+    display_boost: f32,
+    destination: Option<zenpixels::PixelFormat>,
+) -> Result<GainMapApplier> {
+    let stops = display_boost.max(1.0).log2();
+    let config = if stops.is_infinite() {
+        if metadata.direction() == Some(zenpixels::GainMapDirection::Reverse) {
+            GainMapApplyConfig::base_rendition()
+        } else {
+            GainMapApplyConfig::alternate_rendition()
+        }
+    } else {
+        GainMapApplyConfig::from_headroom_stops(stops)
+    };
+    let config = config.with_resample(GainMapResample::Shepard);
+    let config = if let Some(destination) = destination {
+        config.with_destination_format(destination)
+    } else {
+        config
+    };
+    #[cfg(feature = "simd")]
+    let config = config.with_policy(
+        zenpixels_convert::ConvertPolicy::working_linear()
+            .with_accelerators(zenpixels_convert::Accelerators::WEB_HDR),
+    );
+    // The legacy API receives a single working gamut for both renditions.
+    let color = base.format.color().clone();
+    GainMapApplier::new(base, map, metadata.clone(), Some(&color), &config)
+        .map_err(|e| map_err(e, None))
 }
 
 /// Calculate the ISO 21496-1 signed weight from a linear display boost.
@@ -417,6 +362,10 @@ fn signed_weight(distance: f64, span: f64) -> f32 {
 /// dimensions. Storage is `4 * scale_x * scale_y * 4` floats (≤ 16 KB
 /// for any sane scale).
 #[derive(Debug)]
+#[allow(
+    dead_code,
+    reason = "retained for compatibility with the public LUT constructors"
+)]
 pub struct ShepardsLut {
     scale_x: u32,
     scale_y: u32,
@@ -483,6 +432,7 @@ impl ShepardsLut {
         Self::new(sx, sy)
     }
 
+    #[cfg(test)]
     #[inline(always)]
     fn pick(&self, no_right: bool, no_bottom: bool) -> &[f32] {
         match (no_right, no_bottom) {
@@ -530,6 +480,7 @@ fn fill_shepards(weights: &mut [f32], sx: u32, sy: u32, inc_r: u32, inc_b: u32) 
     }
 }
 
+#[cfg(test)]
 /// Shepard's IDW on 4 corners with weights computed in-place.
 ///
 /// Used as the per-pixel fallback when the image-to-gain-map ratio is
@@ -568,11 +519,13 @@ fn shepards_weights(fx: f32, fy: f32, no_right: bool, no_bottom: bool) -> [f32; 
     ]
 }
 
+#[cfg(test)]
 #[inline(always)]
 fn dot4(c: [f32; 4], w: [f32; 4]) -> f32 {
     c[0] * w[0] + c[1] * w[1] + c[2] * w[2] + c[3] * w[3]
 }
 
+#[cfg(test)]
 /// Fast integer-scale row sampler. Picks weights from `shepards`
 /// (no per-pixel sqrt/div) and shares them across channels.
 fn sample_row_lut_int(
@@ -656,6 +609,7 @@ fn sample_row_lut_int(
     }
 }
 
+#[cfg(test)]
 /// Non-integer scale fallback. Computes weights once per pixel (4 sqrt
 /// plus 1 reciprocal-divide) and shares them across channels. Hoists
 /// `gm_y`/`y0`/`y1`/`fy` to row constants.
