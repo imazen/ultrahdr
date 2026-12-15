@@ -114,7 +114,8 @@ pub fn get_icc_profile_for_gamut(gamut: ColorPrimaries) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zenpixels::CicpTag;
+    use zenpixels::{AlphaMode, CicpTag, ColorSpace, PixelFormat, RenderingIntent, SampleLayout};
+    use zenpixels_convert::{CmsBackend, Lcms};
 
     #[test]
     fn test_create_icc_markers_small() {
@@ -157,38 +158,44 @@ mod tests {
         assert_eq!(extracted, original);
     }
 
-    #[test]
-    fn test_get_icc_profile_srgb() {
-        let profile_bytes = get_icc_profile_for_gamut(ColorPrimaries::Bt709);
+    fn check_rgb_profile(gamut: ColorPrimaries, cicp: Cicp) {
+        let profile_bytes = get_icc_profile_for_gamut(gamut);
         assert!(profile_bytes.len() > 128, "ICC profile too short");
-        // ICC signature at offset 36: 'acsp'
         assert_eq!(&profile_bytes[36..40], b"acsp");
         assert_eq!(
             CicpTag::from_icc(&profile_bytes).map(CicpTag::cicp),
-            Some(Cicp::SRGB)
+            Some(cicp)
         );
+        let src = PixelFormat::new(
+            SampleLayout::RGB8,
+            ColorSpace::icc(
+                profile_bytes.into(),
+                3,
+                AlphaMode::None,
+                RenderingIntent::RelativeColorimetric,
+            ),
+        )
+        .unwrap();
+        assert!(
+            Lcms.build_transform(&src, &PixelFormat::RGB8_SRGB, None)
+                .is_ok(),
+            "LCMS could not use the embedded {cicp} profile"
+        );
+    }
+
+    #[test]
+    fn test_get_icc_profile_srgb() {
+        check_rgb_profile(ColorPrimaries::Bt709, Cicp::SRGB);
     }
 
     #[test]
     fn test_get_icc_profile_p3() {
-        let profile_bytes = get_icc_profile_for_gamut(ColorPrimaries::DisplayP3);
-        assert!(profile_bytes.len() > 128);
-        assert_eq!(&profile_bytes[36..40], b"acsp");
-        assert_eq!(
-            CicpTag::from_icc(&profile_bytes).map(CicpTag::cicp),
-            Some(Cicp::DISPLAY_P3)
-        );
+        check_rgb_profile(ColorPrimaries::DisplayP3, Cicp::DISPLAY_P3);
     }
 
     #[test]
     fn test_get_icc_profile_bt2020() {
-        let profile_bytes = get_icc_profile_for_gamut(ColorPrimaries::Bt2020);
-        assert!(profile_bytes.len() > 128);
-        assert_eq!(&profile_bytes[36..40], b"acsp");
-        assert_eq!(
-            CicpTag::from_icc(&profile_bytes).map(CicpTag::cicp),
-            Some(Cicp::new(9, 13, 0, true))
-        );
+        check_rgb_profile(ColorPrimaries::Bt2020, Cicp::new(9, 13, 0, true));
     }
 
     #[test]
