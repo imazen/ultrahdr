@@ -1,30 +1,7 @@
-//! ultrahdr-owned perceptual-target encode loop.
+//! Perceptual-target encoding using zenjpeg's quality search.
 //!
-//! Per the per-codec-loop-ownership directive (2026-08-25), each codec owns
-//! its own target/secant loop. This module is Ultra HDR's — a per-codec copy
-//! of zenjpeg's `target_quality` (same math, by directive; zenavif's is the
-//! family exemplar).
-//!
-//! [`search_target`] is the pure, dependency-free bracketed secant/bisection
-//! core: given a monotone score-vs-quality relationship and a trial closure
-//! that encodes at a quality and returns the achieved score, it converges on
-//! the *lowest* quality whose achieved score reaches the target band (the
-//! smallest file that hits the target, by monotonicity). The metric is
-//! INJECTED — ultrahdr does not (and must not) depend on `zensim`; the caller
-//! supplies the scorer, typically: build an [`crate::encode::Encoder`] with
-//! `set_hdr_image(..)` + `set_quality(q, gainmap_q)`, `encode()`, decode the
-//! Ultra HDR back to HDR, and score against the source with an HDR metric.
-//!
-//! The searched knob is the BASE JPEG quality; `gainmap_quality` stays
-//! caller-fixed inside the trial closure (searching both is a later, separate
-//! design — the base quality dominates the RD point).
-//!
-//! [`anchor_guess`] is the zenjpeg-derived content-blind seed (target 0 →
-//! q40, 100 → q98). It is UNCALIBRATED for HDR-metric targets — the bracketed
-//! search corrects it within a couple of iterations; a gainmap-specific
-//! anchor (or a Zq seed head) is registered follow-up work, not claimed here.
-
-// (std crate — Vec via prelude)
+//! The trial closure sets the base JPEG quality, encodes and decodes the
+//! Ultra HDR image, and scores the result with the caller's HDR metric.
 
 /// Search configuration for [`search_target`] / [`encode_with_target`].
 #[derive(Debug, Clone)]
@@ -69,14 +46,34 @@ pub struct TargetSearchResult {
     pub encodes: u8,
 }
 
-/// Fixed anchor initial guess for a `[0,100]`-scaled perceptual target, used
-/// when no `q_start` seed is supplied. Deliberately conservative (mid-high),
-/// since most web-quality targets land there; the bracketed search corrects it
-/// within a couple of iterations regardless.
+/// Initial quality estimate for a perceptual target.
 #[must_use]
 pub fn anchor_guess(target: f64) -> f32 {
-    // Linear-ish map: target 0 → q40, target 100 → q98, clamped.
-    ((0.40 + target / 100.0 * 0.58) * 100.0).clamp(1.0, 100.0) as f32
+    zenjpeg::target_quality::anchor_guess(target)
+}
+
+impl TargetOptions {
+    fn jpeg_options(&self) -> zenjpeg::target_quality::TargetOptions {
+        zenjpeg::target_quality::TargetOptions {
+            min_quality: self.min_quality,
+            max_quality: self.max_quality,
+            tolerance: self.tolerance,
+            max_encodes: self.max_encodes,
+            q_start: self.q_start,
+            quality_step: 1.0,
+        }
+    }
+}
+
+impl TargetSearchResult {
+    fn from_jpeg(result: zenjpeg::target_quality::TargetSearchResult) -> Self {
+        Self {
+            quality: result.quality,
+            score: result.score,
+            converged: result.converged,
+            encodes: result.encodes,
+        }
+    }
 }
 
 /// Pure bracketed secant/bisection search over a monotone score-vs-quality
@@ -86,121 +83,20 @@ pub fn anchor_guess(target: f64) -> f32 {
 /// monotonicity), or the closest-scoring quality if the target is unreachable in
 /// `[min_quality, max_quality]`.
 ///
-/// The metric is fully injected via `trial`; this function has no codec or
-/// metric dependency and is unit-tested with synthetic monotone curves.
+/// The caller supplies the metric through `trial`.
 ///
 /// # Errors
 /// Propagates the first error returned by `trial`.
 pub fn search_target<E, Err>(
     target: f64,
     options: &TargetOptions,
-    mut trial: E,
+    trial: E,
 ) -> Result<TargetSearchResult, Err>
 where
     E: FnMut(f32) -> Result<f64, Err>,
 {
-    let tol = options.tolerance.max(0.0);
-    let min_q = options.min_quality.clamp(0.0, 100.0);
-    let max_q = options.max_quality.clamp(0.0, 100.0);
-    let (min_q, max_q) = if min_q <= max_q {
-        (min_q, max_q)
-    } else {
-        (max_q, min_q)
-    };
-    let max_encodes = options.max_encodes.max(1);
-
-    // Lowest quality known to reach the band (smallest file, by monotonicity),
-    // and the overall closest-scoring iterate as a fallback.
-    let mut best_reaching: Option<(f32, f64)> = None;
-    let mut best_any: Option<(f32, f64)> = None;
-
-    // Bracket: lo = highest q known BELOW target, hi = lowest q known AT/ABOVE.
-    let mut lo: Option<(f32, f64)> = None;
-    let mut hi: Option<(f32, f64)> = None;
-
-    let mut q = options
-        .q_start
-        .filter(|v| v.is_finite())
-        .unwrap_or_else(|| anchor_guess(target))
-        .clamp(min_q, max_q);
-    let mut encodes = 0u8;
-
-    while encodes < max_encodes {
-        let s = trial(q)?;
-        encodes += 1;
-
-        if best_any.is_none_or(|(_, bs)| (s - target).abs() < (bs - target).abs()) {
-            best_any = Some((q, s));
-        }
-        if s >= target - tol && best_reaching.is_none_or(|(bq, _)| q < bq) {
-            best_reaching = Some((q, s));
-        }
-
-        if (s - target).abs() <= tol {
-            break;
-        }
-        if s < target {
-            lo = Some((q, s));
-        } else {
-            hi = Some((q, s));
-        }
-
-        let next = match (lo, hi) {
-            (Some((lq, ls)), Some((hq, hs))) => {
-                let span = hq - lq;
-                if span <= 1.0 {
-                    break; // adjacent integer qualities — quantization floor
-                }
-                let sec = if (hs - ls).abs() > 1e-9 {
-                    lq + ((target - ls) / (hs - ls)) as f32 * span
-                } else {
-                    lq + span / 2.0
-                };
-                // Clamp away from endpoints so the bracket provably shrinks.
-                sec.clamp(lq + span * 0.1, hq - span * 0.1)
-            }
-            (Some((lq, ls)), None) => {
-                // Under target, no upper bracket yet: extrapolate up.
-                let step = (((target - ls) as f32) * 1.2).max(4.0);
-                let n = (lq + step).min(max_q);
-                if n <= lq + 0.5 {
-                    break; // pinned at max_quality and still short
-                }
-                n
-            }
-            (None, Some((hq, hs))) => {
-                // At/above target, no lower bracket yet: extrapolate down.
-                let step = (((hs - target) as f32) * 1.2).max(4.0);
-                let n = (hq - step).max(min_q);
-                if n >= hq - 0.5 {
-                    break; // pinned at min_quality and still over
-                }
-                n
-            }
-            (None, None) => unreachable!("one of lo/hi is set after a trial"),
-        };
-
-        // Round to an integer quality (JPEG quality is integer-valued) and stop
-        // if the search would repeat the same quality.
-        let next = next.round().clamp(min_q, max_q);
-        if (next - q).abs() < 0.5 {
-            break;
-        }
-        q = next;
-    }
-
-    let (quality, score, converged) = match (best_reaching, best_any) {
-        (Some((q, s)), _) => (q, s, true),
-        (None, Some((q, s))) => (q, s, false),
-        // max_encodes >= 1 guarantees at least one trial populated best_any.
-        (None, None) => unreachable!("at least one trial always runs"),
-    };
-    Ok(TargetSearchResult {
-        quality,
-        score,
-        converged,
-        encodes,
-    })
+    zenjpeg::target_quality::search_target(target, &options.jpeg_options(), trial)
+        .map(TargetSearchResult::from_jpeg)
 }
 
 /// Result of [`encode_with_target`]: the winning encode plus the search outcome.
@@ -212,46 +108,25 @@ pub struct TargetedEncode {
     pub search: TargetSearchResult,
 }
 
-/// Run the target-quality loop and return the actual winning encode.
-///
-/// `trial(quality)` performs one encode-at-`quality` and returns
-/// `(encoded_bytes, achieved_score)` — the caller wires zenjpeg's real
-/// `JpegEncoderConfig` encode + `JpegDecoderConfig` decode + an injected metric
-/// there (caller-supplied). This function owns the bracketed
-/// secant search ([`search_target`]), the selection policy (lowest quality
-/// reaching the target band = smallest file, by monotonicity), and returns that
-/// iterate's bytes without re-encoding.
-///
-/// The metric+codec are injected via `trial`, so zenjpeg depends on neither
-/// `zensim` nor a specific decoder here — keeping this the reusable, always-
-/// available core of zenjpeg's owned loop.
+/// Return the winning encode from the target-quality search.
+/// Each trial returns the encoded bytes and their score.
 ///
 /// # Errors
 /// Propagates the first error returned by `trial`.
 pub fn encode_with_target<E, Err>(
     target: f64,
     options: &TargetOptions,
-    mut trial: E,
+    trial: E,
 ) -> Result<TargetedEncode, Err>
 where
     E: FnMut(f32) -> Result<(Vec<u8>, f64), Err>,
 {
-    // Keep each trial's bytes so the winning quality is returned without a
-    // redundant final encode.
-    let mut cache: Vec<(u8, Vec<u8>)> = Vec::new();
-    let search = search_target(target, options, |q| {
-        let (bytes, score) = trial(q)?;
-        cache.push((q.round().clamp(0.0, 100.0) as u8, bytes));
-        Ok(score)
-    })?;
-    let qi = search.quality.round().clamp(0.0, 100.0) as u8;
-    let data = cache
-        .into_iter()
-        .rev()
-        .find(|(cq, _)| *cq == qi)
-        .map(|(_, b)| b)
-        .unwrap_or_default();
-    Ok(TargetedEncode { data, search })
+    let result =
+        zenjpeg::target_quality::encode_with_target(target, &options.jpeg_options(), trial)?;
+    Ok(TargetedEncode {
+        data: result.data,
+        search: TargetSearchResult::from_jpeg(result.search),
+    })
 }
 
 #[cfg(test)]
