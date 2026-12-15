@@ -29,6 +29,10 @@ version = "0.2.0"
 [workspace]
 members = ["."]
 
+# Match the main workspace's 0.6.3 release candidate.
+[patch.crates-io]
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "d96b879b58915e4ac2fcf876b474fdffb492a047" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "d96b879b58915e4ac2fcf876b474fdffb492a047" }
 
 [profile.release]
 debug = true

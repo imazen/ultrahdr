@@ -68,7 +68,7 @@ zentone = { version = "0.2.0", default-features = false, features = ["experiment
 zenresize = { workspace = true, optional = true }
 
 # Shared gain-map processing and HDR conversion.
-zenpixels-convert = { version = ">=0.6.2, <0.7.0", default-features = false, features = ["gainmap", "hdr-transfers", "bt2446a"] }
+zenpixels-convert = { version = ">=0.6.3, <0.7.0", default-features = false, features = ["gainmap", "hdr-transfers", "bt2446a"] }
 
 [dev-dependencies]
 # Test-only: verify f16 decode outputs against IEEE 754 half-precision reference.
