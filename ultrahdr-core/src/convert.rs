@@ -83,7 +83,7 @@ fn linear_dst(cs: &CS, alpha: Option<A>) -> ZenFmt {
     ZenFmt::new_const(PixelFormat::RGBAF32, rgb)
 }
 
-fn linear_policy() -> ConvertPolicy {
+pub(crate) fn linear_policy() -> ConvertPolicy {
     ConvertPolicy::working_linear().with_hlg_rendering(HlgRendering::REFERENCE_1000_NIT)
 }
 

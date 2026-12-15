@@ -10,12 +10,14 @@ use num_traits::Float;
 use alloc::vec;
 
 use crate::color::gamut::rgb_to_luminance;
-use crate::convert::{linear_reader, map_err, try_rgba_f32_row};
+use crate::convert::{linear_policy, linear_reader, map_err, try_rgba_f32_row};
 use crate::types::{
     ColorPrimaries, Error, GainMap, GainMapMetadata, PixelBuffer, PixelSlice, Result,
 };
 use enough::Stop;
 use whereat::at;
+use zenpixels_convert::StopOnly;
+use zenpixels_convert::gainmap::{GainMapDownsample, GainMapExtractConfig, extract_gain_map_only};
 
 /// Configuration for gain map computation.
 ///
@@ -99,120 +101,82 @@ pub fn compute_gainmap_slice(
     config: &GainMapConfig,
     stop: impl Stop,
 ) -> Result<(GainMap, GainMapMetadata)> {
-    compute_gainmap_slice_observed(hdr, sdr, config, &stop).map(|(gm, meta, _, _)| (gm, meta))
+    compute_fixed_grid(hdr, sdr, config, &stop)
 }
 
-/// Content-fit [`compute_gainmap_slice`]: the quantization grid is SELECTED
-/// FROM THE MEASURED CONTENT instead of taken verbatim from the config.
-///
-/// The configured `min_boost ..= max_boost` acts as the OUTER BOUND (the
-/// caller's policy — e.g. "never encode boosts my target display can't
-/// show"); within it the grid is narrowed to the content's actual observed
-/// gain range, so the 8-bit code space is spent on gains that exist instead
-/// of a configured range that is usually wrong about the content (a
-/// 10,000-nit `target_display_peak` grid spends ~5.6 stops of code space on
-/// content that may span 2). Narrowing is interop-safe by construction: the
-/// produced metadata declares exactly the narrowed grid the bytes were
-/// quantized on (#33 — declared grid == quantization grid, unchanged).
-///
-/// Mechanics: one measurement pass (the same subsampled gain scan the encode
-/// uses — bit-identical math, shared code) observes the content gain range;
-/// the grid is `[clamp(observed_min), clamp(observed_max)]` within the
-/// config bounds, widened to at least [`CONTENT_FIT_MIN_SPAN_STOPS`] so uniform
-/// content never degenerates to a zero-width grid; then the ordinary encode
-/// runs on the narrowed grid. Cost: the gain scan runs twice (it is
-/// subsampled by `scale_factor²` — small next to the JPEG encodes).
-///
-/// This is the campaign appendix-AA "measure, don't configure" rule applied
-/// to the one encoder-side site where a config range was load-bearing: where
-/// an encoder SELECTS its grid, it selects from measured content. Callers
-/// that need the exact configured grid (byte-stable corpora, external grid
-/// contracts) keep calling [`compute_gainmap_slice`].
+/// Compute a gain map whose quantization grid fits the measured content.
+/// The configured boost range bounds the fit, and the returned metadata
+/// declares the same grid the gain-map samples were quantized on.
 pub fn compute_gainmap_content_fit(
     hdr: PixelSlice<'_>,
     sdr: PixelSlice<'_>,
     config: &GainMapConfig,
     stop: impl Stop,
 ) -> Result<(GainMap, GainMapMetadata)> {
-    let (_, _, observed_min, observed_max) =
-        compute_gainmap_slice_observed(hdr.clone(), sdr.clone(), config, &stop)?;
-    let narrowed = content_fit_config(config, observed_min, observed_max);
-    compute_gainmap_slice_observed(hdr, sdr, &narrowed, &stop).map(|(gm, meta, _, _)| (gm, meta))
+    validate_pair(&hdr, &sdr)?;
+
+    let extraction = GainMapExtractConfig::default()
+        .with_scale_factor(config.scale_factor)
+        .with_downsample(GainMapDownsample::Point)
+        .with_multi_channel(config.multi_channel)
+        .with_boost_range_linear(config.min_boost, config.max_boost)
+        .with_gamma(config.gamma)
+        .with_offsets(config.base_offset, config.alternate_offset)
+        .with_headroom_boost_linear(config.base_hdr_headroom, config.alternate_hdr_headroom)
+        .with_content_fit(true)
+        .with_policy(linear_policy());
+    let (samples, metadata) =
+        extract_gain_map_only(&sdr, &hdr, &extraction, Some(&StopOnly::borrowed(&stop)))
+            .map_err(|e| map_err(e, None))?;
+    let view = samples.as_view();
+    let (width, height) = (view.width(), view.height());
+    let channels = view.format().layout().channels();
+    let len = width as usize * height as usize * channels;
+    let mut data = alloc::vec::Vec::new();
+    data.try_reserve_exact(len)
+        .map_err(|_| at!(Error::AllocationFailed(len)))?;
+    for row in 0..height {
+        stop.check().map_err(|reason| at!(Error::Stopped(reason)))?;
+        data.extend_from_slice(view.row(row));
+    }
+    Ok((
+        GainMap {
+            width,
+            height,
+            channels: channels as u8,
+            data,
+        },
+        metadata,
+    ))
 }
 
-/// Minimum log2 span of a content-fitted grid (1/16 stop). Uniform content
-/// (every gain identical) would otherwise produce a zero-width grid whose
-/// log-range normalization degenerates; 1/16 stop keeps the grid valid while
-/// staying far finer than any visible step.
+/// Minimum log2 span of a content-fitted grid (1/16 stop).
 pub use zenpixels_convert::gainmap::CONTENT_FIT_MIN_SPAN_STOPS;
 
-/// `2^CONTENT_FIT_MIN_SPAN_STOPS` as a linear boost ratio (design-time
-/// constant so the `no_std` build needs no runtime `exp2`; a test pins the
-/// identity).
-const CONTENT_FIT_MIN_SPAN_RATIO: f32 = 1.044_273_8;
-
-/// Narrow `config`'s quantization grid to the observed content gain range
-/// (see [`compute_gainmap_content_fit`]). Non-finite / empty observations
-/// return the config unchanged.
-fn content_fit_config(
-    config: &GainMapConfig,
-    observed_min: f32,
-    observed_max: f32,
-) -> GainMapConfig {
-    let mut out = config.clone();
-    if !(observed_min.is_finite() && observed_max.is_finite()) || observed_max <= 0.0 {
-        return out;
+fn validate_pair(hdr: &PixelSlice<'_>, sdr: &PixelSlice<'_>) -> Result<()> {
+    crate::types::validate_ultrahdr_slice(hdr)?;
+    crate::types::validate_ultrahdr_slice(sdr)?;
+    let (hdr_w, hdr_h) = (hdr.width(), hdr.height());
+    let (sdr_w, sdr_h) = (sdr.width(), sdr.height());
+    if (hdr_w, hdr_h) != (sdr_w, sdr_h) {
+        return Err(at!(Error::DimensionMismatch {
+            hdr_w,
+            hdr_h,
+            sdr_w,
+            sdr_h
+        }));
     }
-    // Top: the measured max gain, capped by the configured policy bound.
-    // Bottom: the measured min gain, floored by the configured policy bound
-    // (content darkening below `min_boost` stays clamped, as configured).
-    let top = observed_max.clamp(config.min_boost, config.max_boost);
-    let bottom = observed_min.clamp(config.min_boost, top);
-    // Enforce the minimum span, preferring to widen upward (more headroom)
-    // and falling back to lowering the bottom at the policy cap.
-    // 2^(1/16) — the linear ratio of CONTENT_FIT_MIN_SPAN_STOPS (constant so
-    // no libm/exp2 is needed in no_std; pinned by a test).
-    let min_ratio = CONTENT_FIT_MIN_SPAN_RATIO;
-    let (bottom, top) = if top < bottom * min_ratio {
-        let widened_top = (bottom * min_ratio).min(config.max_boost);
-        if widened_top >= bottom * min_ratio {
-            (bottom, widened_top)
-        } else {
-            ((widened_top / min_ratio).max(config.min_boost), widened_top)
-        }
-    } else {
-        (bottom, top)
-    };
-    out.min_boost = bottom;
-    out.max_boost = top;
-    out
+    Ok(())
 }
 
-/// Shared core of [`compute_gainmap_slice`] / [`compute_gainmap_content_fit`]:
-/// the ordinary encode, additionally returning the observed
-/// `(min_gain, max_gain)` accumulators.
-fn compute_gainmap_slice_observed(
+fn compute_fixed_grid(
     hdr: PixelSlice<'_>,
     sdr: PixelSlice<'_>,
     config: &GainMapConfig,
     stop: &impl Stop,
-) -> Result<(GainMap, GainMapMetadata, f32, f32)> {
-    crate::types::validate_ultrahdr_slice(&hdr)?;
-    crate::types::validate_ultrahdr_slice(&sdr)?;
-
-    let hdr_w = hdr.width();
-    let hdr_h = hdr.height();
-    let sdr_w = sdr.width();
-    let sdr_h = sdr.height();
-
-    if hdr_w != sdr_w || hdr_h != sdr_h {
-        return Err(at!(crate::types::Error::DimensionMismatch {
-            hdr_w,
-            hdr_h,
-            sdr_w,
-            sdr_h,
-        }));
-    }
+) -> Result<(GainMap, GainMapMetadata)> {
+    validate_pair(&hdr, &sdr)?;
+    let (hdr_w, hdr_h) = (hdr.width(), hdr.height());
 
     let scale = config.scale_factor.max(1) as u32;
     let gm_width = hdr_w.div_ceil(scale);
@@ -255,7 +219,7 @@ fn compute_gainmap_slice_observed(
     // declared range; `actual_max_boost` only widens the alternate headroom.
     let metadata = metadata_for_config_grid(config, actual_max_boost);
 
-    Ok((gainmap, metadata, actual_min_boost, actual_max_boost))
+    Ok((gainmap, metadata))
 }
 
 /// Build the [`GainMapMetadata`] that matches gain-map bytes quantized by
@@ -1111,12 +1075,37 @@ mod tests {
     }
 
     #[test]
-    fn content_fit_min_span_ratio_matches_stops() {
-        // Pin the design-time constant: 2^(1/16).
-        assert!(
-            ((CONTENT_FIT_MIN_SPAN_RATIO as f64).log2() - CONTENT_FIT_MIN_SPAN_STOPS as f64).abs()
-                < 1e-6
-        );
+    fn content_fit_rgb_matches_the_declared_grid_and_gamma() {
+        let hdr = make_hdr_8x8(0.25, 0.5, 1.25);
+        let sdr = make_sdr_8x8(90, 110, 145);
+        let config = GainMapConfig {
+            multi_channel: true,
+            scale_factor: 3,
+            gamma: 1.75,
+            max_boost: 16.0,
+            ..Default::default()
+        };
+        let (gainmap, metadata) =
+            compute_gainmap_content_fit(hdr.as_view(), sdr.as_view(), &config, enough::Unstoppable)
+                .unwrap();
+        assert_eq!((gainmap.width, gainmap.height, gainmap.channels), (3, 3, 3));
+        assert_eq!(gainmap.data.len(), 27);
+
+        let mut expected = [0; 3];
+        for (channel, (base, alternate)) in [90.0_f64, 110.0, 145.0]
+            .into_iter()
+            .zip([0.25, 0.5, 1.25])
+            .enumerate()
+        {
+            let base = ((base / 255.0 + 0.055) / 1.055).powf(2.4);
+            let stops = ((alternate + 1.0 / 64.0) / (base + 1.0 / 64.0)).log2();
+            let record = metadata.channel(channel);
+            let lo = record.min_gain_stops().to_f64();
+            let hi = record.max_gain_stops().to_f64();
+            expected[channel] =
+                ((((stops - lo) / (hi - lo)).clamp(0.0, 1.0)).powf(1.75) * 255.0).round() as u8;
+        }
+        assert!(gainmap.data.chunks_exact(3).all(|rgb| rgb == expected));
     }
 
     #[test]
@@ -1149,12 +1138,15 @@ mod tests {
         .unwrap();
         let config = GainMapConfig::default();
 
-        // Should return Stopped error due to cancellation
-        let err = compute_gainmap(&hdr, &sdr, &config, ImmediateCancel).unwrap_err();
-
-        assert!(matches!(
-            err.error(),
-            crate::Error::Stopped(enough::StopReason::Cancelled)
-        ));
+        let fixed = compute_gainmap(&hdr, &sdr, &config, ImmediateCancel).unwrap_err();
+        let fitted =
+            compute_gainmap_content_fit(hdr.as_view(), sdr.as_view(), &config, ImmediateCancel)
+                .unwrap_err();
+        for err in [fixed, fitted] {
+            assert!(matches!(
+                err.error(),
+                crate::Error::Stopped(enough::StopReason::Cancelled)
+            ));
+        }
     }
 }
