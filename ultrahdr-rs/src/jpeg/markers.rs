@@ -51,127 +51,43 @@ pub struct JpegSegment {
     pub offset: usize,
 }
 
-/// Parse JPEG into segments.
+/// Parse the primary JPEG into segments, including its entropy-coded scans.
 pub fn parse_jpeg_segments(data: &[u8]) -> Result<Vec<JpegSegment>> {
-    let mut segments = Vec::new();
+    use zenjpeg::container::marker::{MarkerKind, iter};
 
-    // Check for SOI
-    if data.len() < 2 || data[0] != 0xFF || data[1] != 0xD8 {
+    if !data.starts_with(&[0xff, Marker::Soi as u8]) {
         return Err(at!(Error::JpegDecode(
             "Not a valid JPEG (missing SOI)".into()
         )));
     }
 
-    segments.push(JpegSegment {
-        marker: 0xD8,
-        data: Vec::new(),
-        offset: 0,
-    });
-    let mut pos = 2;
-
-    while pos < data.len() - 1 {
-        // Find next marker
-        if data[pos] != 0xFF {
-            pos += 1;
-            continue;
-        }
-
-        // Skip padding FF bytes
-        while pos < data.len() - 1 && data[pos + 1] == 0xFF {
-            pos += 1;
-        }
-
-        if pos >= data.len() - 1 {
-            break;
-        }
-
-        let marker = data[pos + 1];
-        let offset = pos;
-        pos += 2;
-
-        // EOI - end of image
-        if marker == 0xD9 {
-            segments.push(JpegSegment {
-                marker,
-                data: Vec::new(),
-                offset,
-            });
-            break;
-        }
-
-        // RST markers (D0-D7) - no length
-        if (0xD0..=0xD7).contains(&marker) {
-            segments.push(JpegSegment {
-                marker,
-                data: Vec::new(),
-                offset,
-            });
-            continue;
-        }
-
-        // SOI - no length
-        if marker == 0xD8 {
-            segments.push(JpegSegment {
-                marker,
-                data: Vec::new(),
-                offset,
-            });
-            continue;
-        }
-
-        // Read length for other markers — `.get()`-guarded so a truncated
-        // or lying length field can never index past the input.
-        let Some(len_bytes) = data.get(pos..pos + 2) else {
-            break;
-        };
-        let length = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
-        let payload = if length >= 2 {
-            data.get(pos + 2..pos + length)
-        } else {
-            None
-        };
-        let Some(payload) = payload else {
-            return Err(at!(Error::JpegDecode(format!(
-                "Invalid segment length {} at offset {}",
-                length, offset
-            ))));
-        };
-
-        let segment_data = payload.to_vec();
+    let mut segments = Vec::new();
+    for span in iter(data) {
         segments.push(JpegSegment {
-            marker,
-            data: segment_data,
-            offset,
+            marker: data[span.offset + 1],
+            data: span.payload.to_vec(),
+            offset: span.offset,
         });
-
-        pos += length;
-
-        // SOS - scan data follows until next marker
-        if marker == 0xDA {
-            // Find the end of scan data (next marker that's not 0x00 or RST)
-            let scan_start = pos;
-            while pos < data.len() - 1 {
-                if data[pos] == 0xFF
-                    && data[pos + 1] != 0x00
-                    && !(0xD0..=0xD7).contains(&data[pos + 1])
-                {
-                    break;
+        match span.kind {
+            MarkerKind::Sos => {
+                let start = span.offset + 4 + span.payload.len();
+                let end = span.offset + span.length;
+                if start < end {
+                    segments.push(JpegSegment {
+                        marker: 0,
+                        data: data[start..end].to_vec(),
+                        offset: start,
+                    });
                 }
-                pos += 1;
             }
-
-            // Add scan data as pseudo-segment
-            if pos > scan_start {
-                segments.push(JpegSegment {
-                    marker: 0x00, // Pseudo-marker for scan data
-                    data: data[scan_start..pos].to_vec(),
-                    offset: scan_start,
-                });
-            }
+            MarkerKind::Eoi => return Ok(segments),
+            _ => {}
         }
     }
 
-    Ok(segments)
+    Err(at!(Error::JpegDecode(
+        "Invalid or incomplete JPEG marker stream".into()
+    )))
 }
 
 /// Reconstruct JPEG from segments.
@@ -182,12 +98,8 @@ pub fn reconstruct_jpeg(segments: &[JpegSegment]) -> Vec<u8> {
         if segment.marker == 0x00 {
             // Scan data - no marker
             data.extend_from_slice(&segment.data);
-        } else if segment.marker == 0xD8 || segment.marker == 0xD9 {
-            // SOI/EOI - no length
-            data.push(0xFF);
-            data.push(segment.marker);
-        } else if (0xD0..=0xD7).contains(&segment.marker) {
-            // RST - no length
+        } else if matches!(segment.marker, 0x01 | 0xD0..=0xD9) {
+            // TEM, restart, SOI, and EOI markers have no length.
             data.push(0xFF);
             data.push(segment.marker);
         } else {
@@ -243,6 +155,26 @@ mod tests {
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[0].marker, 0xD8);
         assert_eq!(segments[1].marker, 0xD9);
+    }
+
+    #[test]
+    fn segment_roundtrip_preserves_scan_bytes() {
+        let bytes = [
+            0xff, 0xd8, // SOI
+            0xff, 0xda, 0, 8, 1, 1, 0, 0, 0, 0, // First SOS
+            0xa1, 0xff, 0, 0xd9, 0xff, 0xd0, 0xa2, // Stuffed FF and restart
+            0xff, 0xda, 0, 8, 1, 1, 0, 1, 63, 0, // Second SOS
+            0xa3, 0xff, 0, 0xa4, // Second scan
+            0xff, 0xd9, // EOI
+        ];
+        let segments = parse_jpeg_segments(&bytes).unwrap();
+        let scans: Vec<_> = segments.iter().filter(|seg| seg.marker == 0).collect();
+
+        assert_eq!(scans.len(), 2);
+        assert_eq!(scans[0].data, bytes[12..19]);
+        assert_eq!(scans[1].data, bytes[29..33]);
+        assert_eq!(reconstruct_jpeg(&segments), bytes);
+        assert!(parse_jpeg_segments(&bytes[..17]).is_err());
     }
 
     #[test]
